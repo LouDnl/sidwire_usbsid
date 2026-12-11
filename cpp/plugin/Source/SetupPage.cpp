@@ -68,7 +68,7 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
     addAndMakeVisible (more);
     via.onChange = [this] (int) { pushSettings(); };
     video.onChange = [this] (int) { pushSettings(); };
-    via.setTooltip ("DMA needs \"Ultimate DMA Service\" on in the C64U's Network Settings; without it SIDwire uses HTTP by itself");
+    via.setTooltip ("DMA needs \"Ultimate DMA Service\" on in the C64U's Network Settings; without it SIDwire uses HTTP by itself. USB plays USBSID-Pico boards: the address field then holds board serials (empty = every board).");
     addAndMakeVisible (via);
     addAndMakeVisible (video);
     connectButton.onClick = [this] {
@@ -276,7 +276,7 @@ void SetupPage::loadSettings()
     host.setText (s.host, false);
     password.setText (s.password, false);
     bases.setText (s.bases.equalsIgnoreCase ("auto") ? juce::String() : s.bases, false);   // empty = auto
-    via.setSelected (s.transport == "http" ? 1 : 0);
+    via.setSelected (s.transport == "usbsid" ? 2 : s.transport == "http" ? 1 : 0);
     video.setSelected (s.video == "NTSC" ? 1 : 0);
     layout.setSelected (s.layout == "split" ? 1 : 0);
     target.setSelected (juce::jlimit (0, 2, s.knobsTarget));
@@ -294,7 +294,7 @@ void SetupPage::pushSettings()
     s.host = host.getText().trim();
     s.password = password.getText();
     s.bases = bases.getText().trim().isEmpty() ? juce::String ("auto") : bases.getText().trim();
-    s.transport = via.selected() == 1 ? "http" : "dma";
+    s.transport = via.selected() == 2 ? "usbsid" : via.selected() == 1 ? "http" : "dma";
     s.video = video.selected() == 1 ? "NTSC" : "PAL";
     s.layout = layout.selected() == 1 ? "split" : "poly";
     s.knobsTarget = target.selected();

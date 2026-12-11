@@ -44,7 +44,7 @@ private:
     juce::TextButton find { "Find" }, more, connectButton;
     std::vector<std::unique_ptr<juce::TextButton>> foundButtons;
     std::vector<msid::FoundDevice> found;
-    ui::Segmented via { { "DMA", "HTTP" } }, video { { "PAL", "NTSC" } };
+    ui::Segmented via { { "DMA", "HTTP", "USB" } }, video { { "PAL", "NTSC" } };
     bool showMore = false, findWasRunning = false, autoUse = false;
 
     // 2: keyboard

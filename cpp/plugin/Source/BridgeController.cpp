@@ -1,6 +1,8 @@
 #include "BridgeController.h"
 #include "LocalNetwork.h"
 
+#include "msid/UsbSidTransport.h"
+
 
 using namespace msid;
 
@@ -507,73 +509,101 @@ bool BridgeController::connect()
         setStatus (BridgeStatus::State::idle, "Disconnected");
         return false;
     }
-    if (s.host.trim().isEmpty())
+    // "usbsid": USBSID-Pico boards over USB. The host field then holds board serials
+    // (comma separated, empty = every attached board) and there is no network involved.
+    const bool usb = s.transport == "usbsid";
+    const juce::String target = usb ? juce::String ("the USBSID-Pico boards") : s.host.trim();
+    if (! usb && s.host.trim().isEmpty())
     {
         setStatus (BridgeStatus::State::idle, "Enter the C64U's IP address");
         return false;
     }
     juce::String holder;
-    if (! acquireLock (s.host.trim(), holder))
+    if (! acquireLock (usb ? juce::String ("usbsid") : s.host.trim(), holder))
     {
         setStatus (BridgeStatus::State::lockedOut,
-                   "Another bridge (pid " + holder + ") is driving " + s.host.trim() + " - quit it first");
+                   "Another bridge (pid " + holder + ") is driving " + target + " - quit it first");
         return false;
-    }
-
-    HttpTransport::Options o;
-    o.password = s.password.toStdString();
-    auto hostOnly = s.host.trim();
-    if (hostOnly.containsChar (':'))   // host:port (tests, port forwarding)
-    {
-        o.port = hostOnly.fromLastOccurrenceOf (":", false, false).getIntValue();
-        hostOnly = hostOnly.upToLastOccurrenceOf (":", false, false);
     }
 
     std::vector<SidState> states;
     int clock = s.video.equalsIgnoreCase ("NTSC") ? kNtscClock : kPalClock;
-    for (auto base : sidBases (s, hostOnly, o.port))
-        states.emplace_back (base, clock);
-    bool dma = s.transport == "dma";
     via = {};
     http = nullptr;
-    if (dma)
+    if (usb)
     {
-        int dmaPort = s.host.trim().containsChar (':') ? o.port : 64;
-        // a quick failure is tried twice more: macOS can refuse a just-launched app's first
-        // local-network connections for a moment (a slow one means the C64U is away)
-        for (int attempt = 0; attempt < 3 && ! transport; ++attempt)
+        std::vector<std::string> serials;
+        for (auto& t : juce::StringArray::fromTokens (s.host, ", ;", ""))
+            if (t.trim().isNotEmpty())
+                serials.push_back (t.trim().toStdString());
+        try
         {
-            auto t0 = juce::Time::getMillisecondCounterHiRes();
-            try
+            auto t = UsbSidTransport::open (serials, clock);
+            for (auto base : UsbSidTransport::synthBases (t->sidCount()))
+                states.emplace_back (base, clock);
+            transport = std::move (t);
+            via = "USB";
+        }
+        catch (const std::exception& e)
+        {
+            releaseLock();
+            setStatus (BridgeStatus::State::idle, juce::String ("USBSID-Pico: ") + e.what());
+            return false;
+        }
+    }
+    else
+    {
+        HttpTransport::Options o;
+        o.password = s.password.toStdString();
+        auto hostOnly = s.host.trim();
+        if (hostOnly.containsChar (':'))   // host:port (tests, port forwarding)
+        {
+            o.port = hostOnly.fromLastOccurrenceOf (":", false, false).getIntValue();
+            hostOnly = hostOnly.upToLastOccurrenceOf (":", false, false);
+        }
+
+        for (auto base : sidBases (s, hostOnly, o.port))
+            states.emplace_back (base, clock);
+        bool dma = s.transport == "dma";
+        if (dma)
+        {
+            int dmaPort = s.host.trim().containsChar (':') ? o.port : 64;
+            // a quick failure is tried twice more: macOS can refuse a just-launched app's first
+            // local-network connections for a moment (a slow one means the C64U is away)
+            for (int attempt = 0; attempt < 3 && ! transport; ++attempt)
             {
-                {   // probe on its own connection with 2.5 s: the service serves one connection at a
-                    // time and drops an idle one only after 1 s
-                    DmaSocketTransport probe (hostOnly.toStdString(), dmaPort, o.password, 2.5);
-                    probe.identify();
+                auto t0 = juce::Time::getMillisecondCounterHiRes();
+                try
+                {
+                    {   // probe on its own connection with 2.5 s: the service serves one connection at a
+                        // time and drops an idle one only after 1 s
+                        DmaSocketTransport probe (hostOnly.toStdString(), dmaPort, o.password, 2.5);
+                        probe.identify();
+                    }
+                    transport = std::make_unique<DmaSocketTransport> (hostOnly.toStdString(), dmaPort, o.password);
+                    via = "DMA";
                 }
-                transport = std::make_unique<DmaSocketTransport> (hostOnly.toStdString(), dmaPort, o.password);
-                via = "DMA";
+                catch (const std::exception&)   // service switched off (or C64U away): use the REST API
+                {
+                    if (juce::Time::getMillisecondCounterHiRes() - t0 > 300 || attempt == 2 || threadShouldExit())
+                        break;
+                    juce::Thread::sleep (400);
+                }
             }
-            catch (const std::exception&)   // service switched off (or C64U away): use the REST API
+            if (! transport)
             {
-                if (juce::Time::getMillisecondCounterHiRes() - t0 > 300 || attempt == 2 || threadShouldExit())
-                    break;
-                juce::Thread::sleep (400);
+                dma = false;
+                via = "HTTP (DMA service not reachable)";
             }
         }
         if (! transport)
         {
-            dma = false;
-            via = "HTTP (DMA service not reachable)";
+            auto h = std::make_unique<HttpTransport> (hostOnly.toStdString(), o);
+            http = h.get();
+            transport = std::move (h);
+            if (via.isEmpty())
+                via = "HTTP";
         }
-    }
-    if (! transport)
-    {
-        auto h = std::make_unique<HttpTransport> (hostOnly.toStdString(), o);
-        http = h.get();
-        transport = std::move (h);
-        if (via.isEmpty())
-            via = "HTTP";
     }
     flusher = std::make_unique<Flusher> (*transport, std::move (states));
 
@@ -624,7 +654,7 @@ bool BridgeController::connect()
     lanDenied = false;
     lastLanCheck = -100;   // a new address: check it at once if it can't be reached
     audioRetryS = 0.5;   // a first failure is tried again after 1 s
-    if (s.hearC64)
+    if (s.hearC64 && ! usb)
         startAudio (s);
 
     discardHostMidi();   // drop host MIDI that piled up while disconnected (before "connected" shows)
@@ -632,11 +662,11 @@ bool BridgeController::connect()
     try
     {
         flusher->flush();
-        setStatus (BridgeStatus::State::connected, "Connected to " + s.host.trim() + " via " + via);
+        setStatus (BridgeStatus::State::connected, "Connected to " + target + " via " + via);
     }
     catch (const std::exception& e)
     {
-        setStatus (BridgeStatus::State::retrying, "Cannot reach " + s.host.trim() + ": " + e.what());
+        setStatus (BridgeStatus::State::retrying, "Cannot reach " + target + ": " + e.what());
     }
     flusher->start();
 
@@ -1061,7 +1091,7 @@ void BridgeController::publishStatus()
     // can't reach the C64U: ask macOS whether Local Network privacy is the reason (every few s)
     if (flusher->connected)
         lanDenied = false;
-    else if (now - lastLanCheck > 5.0)
+    else if (now - lastLanCheck > 5.0 && getSettings().transport != "usbsid")
     {
         lastLanCheck = now;
         lanDenied = localnet::denied (getSettings().host.trim().upToFirstOccurrenceOf (":", false, false));
