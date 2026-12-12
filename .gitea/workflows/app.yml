@@ -358,3 +358,44 @@ jobs:
         shell: pwsh
         working-directory: sidwire/cpp
         run: ctest --preset win-release --timeout 300
+
+  release:
+    name: release
+    needs: app
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Download the built apps
+        uses: actions/download-artifact@v4
+        with:
+          pattern: SIDwire-*
+          path: builds
+
+      - name: Pack release files
+        run: |
+          mkdir dist
+          cp builds/*/*.tar.gz dist/
+          (cd builds && python3 -m zipfile -c ../dist/SIDwire-windows-x86_64.zip SIDwire-windows-x86_64)
+          ls -l dist
+
+      # a file already attached under the same name is kept
+      - name: Attach to the release, creating it when missing
+        env:
+          TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases"
+          auth="Authorization: token $TOKEN"
+          rel="$(curl -sf -H "$auth" "$api/tags/$TAG" || curl -sSf -H "$auth" \
+            -H 'Content-Type: application/json' -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\"}" "$api")"
+          id="$(printf '%s' "$rel" | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')"
+          have="$(printf '%s' "$rel" | python3 -c 'import sys,json; [print(a["name"]) for a in json.load(sys.stdin).get("assets") or []]')"
+          for f in dist/*; do
+            name="$(basename "$f")"
+            if printf '%s\n' "$have" | grep -qxF "$name"; then echo "kept $name"; continue; fi
+            curl -sSf -H "$auth" -F "attachment=@$f" "$api/$id/assets?name=$name" >/dev/null
+            echo "attached $name"
+          done

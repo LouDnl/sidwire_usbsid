@@ -116,6 +116,9 @@ Installer workflow (`Windows`) is disabled in the GitHub fork, a `v*` tag builds
 Workflows check out driver repository tag `v2.3.0` and build it as version 2.3.0
 (`DRIVER_REF`, `DRIVER_VERSION` at the top of each file).
 
+On a `v*` tag a last `release` job attaches every build to the release of that tag, on both hosts,
+once all app builds passed.
+
 Built apps: open a run of the App workflow and download `SIDwire-<platform>`. Linux and macOS come
 as a `.tar.gz` inside the download. Driver library is already packed beside each binary. Linux
 needs system `libusb-1.0`. macOS bundles are signed ad hoc and not notarised, so clear the

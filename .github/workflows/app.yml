@@ -358,3 +358,34 @@ jobs:
         shell: pwsh
         working-directory: sidwire/cpp
         run: ctest --preset win-release --timeout 300
+
+  release:
+    name: release
+    needs: app
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Download the built apps
+        uses: actions/download-artifact@v6
+        with:
+          pattern: SIDwire-*
+          path: builds
+
+      - name: Pack release files
+        run: |
+          mkdir dist
+          cp builds/*/*.tar.gz dist/
+          (cd builds && python3 -m zipfile -c ../dist/SIDwire-windows-x86_64.zip SIDwire-windows-x86_64)
+          ls -l dist
+
+      - name: Attach to the release, creating it when missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes
+          gh release upload "$TAG" dist/* --clobber
