@@ -202,6 +202,7 @@ void EditorContent::timerCallback()
             if (auto* f = getCurrentlyFocusedComponent(); f == nullptr || (f != this && ! isParentOf (f)))
                 grabKeyboardFocus();
     stream.setToggleState (s.hearC64, juce::dontSendNotification);
+    stream.setVisible (s.transport != "usbsid");   // only the C64U streams audio
     if (tab == Tab::play)
         play.refresh (shown, s.setupDone);
     else

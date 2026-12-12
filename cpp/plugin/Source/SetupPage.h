@@ -33,6 +33,8 @@ private:
     juce::String selectedProfile() const;
     void startFind();
     void openForUsbsid();
+    void applyMode (bool usb);     // card 1 for USBSID-Pico boards or a C64 Ultimate
+    void offerSids (int count);    // SID choices for the knobs
     void showFound (const BridgeController::FindState&);
     void useDevice (const msid::FoundDevice&);
     void choosePresetsFile();
@@ -50,6 +52,8 @@ private:
     ui::Segmented via { { "DMA", "HTTP", "USB" } }, video { { "PAL", "NTSC" } };
     bool showMore = false, findWasRunning = false, autoUse = false;
     bool usbsidSeen = false;
+    bool usbMode = false;
+    int sidChoices = 2;
     juce::uint32 usbsidChecked = 0;
 
     // 2: keyboard
@@ -62,7 +66,7 @@ private:
     // 3: how you play
     juce::Label layoutLabel { {}, "Layout" }, targetLabel { {}, "Knobs and pads change" },
                 presetsLabel { {}, "Presets" }, presetsName;
-    ui::Segmented layout { { "Poly", "Split ch1 / ch2" } }, target { { "Both SIDs", "SID 1", "SID 2" } };
+    ui::Segmented layout { { "Poly", "Split ch1 / ch2" } }, target { { "Both SIDs", "SID 1", "SID 2" } };   // offerSids()
     juce::TextButton loadPresets { "Load file..." }, builtinPresets { "Built-in" };
     // standalone app only: where the streamed C64U audio plays
     juce::Label audioOutLabel { {}, "Audio output (for Stream C64U audio)" };

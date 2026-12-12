@@ -5,6 +5,7 @@
 #include <msid/UsbSidTransport.h>
 
 #include <cstring>
+#include <set>
 
 using namespace msid;
 using namespace ui::colours;
@@ -111,6 +112,7 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
 
     // 3: how you play
     layout.onChange = [this] (int) { pushSettings(); };
+    target.setComponentID ("target");
     target.onChange = [this] (int) { pushSettings(); };
     target.setTooltip ("In split layout: which SID the controls-port knobs and the pads change");
     for (auto* c : { &layout, &target })
@@ -279,13 +281,15 @@ juce::String SetupPage::portFrom (const juce::ComboBox& box) const
 void SetupPage::loadSettings()
 {
     auto s = proc.bridge().getSettings();
-    host.setText (s.host, false);
+    applyMode (s.transport == "usbsid");
+    host.setText (usbMode ? s.usbSerials : s.host, false);
     password.setText (s.password, false);
     bases.setText (s.bases.equalsIgnoreCase ("auto") ? juce::String() : s.bases, false);   // empty = auto
     via.setSelected (s.transport == "usbsid" ? 2 : s.transport == "http" ? 1 : 0);
     video.setSelected (s.video == "NTSC" ? 1 : 0);
     layout.setSelected (s.layout == "split" ? 1 : 0);
-    target.setSelected (juce::jlimit (0, 2, s.knobsTarget));
+    offerSids (s.knobsTarget);
+    target.setSelected (juce::jlimit (0, sidChoices, s.knobsTarget));
     fillPortBox (notePort, notesNoneLabel(), s.notePort);
     fillPortBox (encoderPort, "Auto (from the profile)", s.encoderPort);
     fillProfiles();
@@ -297,7 +301,7 @@ void SetupPage::loadSettings()
 void SetupPage::pushSettings()
 {
     auto s = proc.bridge().getSettings();   // keeps what this page doesn't show
-    s.host = host.getText().trim();
+    (usbMode ? s.usbSerials : s.host) = host.getText().trim();   // what the box showed, before a mode change
     s.password = password.getText();
     s.bases = bases.getText().trim().isEmpty() ? juce::String ("auto") : bases.getText().trim();
     s.transport = via.selected() == 2 ? "usbsid" : via.selected() == 1 ? "http" : "dma";
@@ -380,7 +384,7 @@ void SetupPage::choosePresetsFile()
 void SetupPage::autoFindIfNeeded()
 {
     auto s = proc.bridge().getSettings();
-    if (! s.setupDone && s.host.trim().isEmpty() && ! proc.bridge().findState().running)
+    if (s.transport != "usbsid" && ! s.setupDone && s.host.trim().isEmpty() && ! proc.bridge().findState().running)
     {
         autoUse = true;
         startFind();
@@ -401,6 +405,45 @@ void SetupPage::openForUsbsid()
     usbsidSeen = true;
     showMore = true;
     resized();
+}
+
+// card 1 asks for other things over USB than over the network
+void SetupPage::applyMode (bool usb)
+{
+    if (usb == usbMode)
+        return;
+    usbMode = usb;
+    const auto s = proc.bridge().getSettings();
+    c64.setHeading (usb ? "Your USBSID-Pico" : "Your C64 Ultimate");
+    addressLabel.setText (usb ? "Board serials" : "Address", juce::dontSendNotification);
+    host.setTextToShowWhenEmpty (usb ? "empty = every board" : "192.168.x.x", label);
+    host.setText (usb ? s.usbSerials : s.host, false);
+    host.repaint();
+    find.setVisible (! usb);
+    foundButtons.clear();
+    found.clear();
+    findText.setText (usb ? "Plays over USB, no network needed. Leave the serials empty to use every attached board."
+                          : "Press Find to search your network, or type the address shown in the C64U's network menu.",
+                      juce::dontSendNotification);
+    const bool audio = standalone::deviceManager() != nullptr && ! usb;   // only the C64U streams audio
+    audioOutLabel.setVisible (audio);
+    audioOut.setVisible (audio);
+    resized();
+}
+
+void SetupPage::offerSids (int count)
+{
+    count = juce::jmax (2, count);
+    if (count == sidChoices)
+        return;
+    sidChoices = count;
+    juce::StringArray labels { count == 2 ? "Both SIDs" : count == 3 ? "All SIDs" : "All" };
+    for (int i = 1; i <= count; ++i)
+        labels.add (count <= 4 ? "SID " + juce::String (i) : juce::String (i));
+    target.setLabels (labels);
+    target.setSelected (juce::jlimit (0, count, proc.bridge().getSettings().knobsTarget));
+    layout.setLabels ({ "Poly", count == 2 ? "Split ch1 / ch2" : "Split by channel" });
+    layout.setSelected (proc.bridge().getSettings().layout == "split" ? 1 : 0);
 }
 
 void SetupPage::startFind()
@@ -483,22 +526,32 @@ void SetupPage::refresh (const BridgeStatus& st)
                 fillProfiles();
         }
     }
+    applyMode (proc.bridge().getSettings().transport == "usbsid");
     auto f = proc.bridge().findState();
-    showFound (f);
+    if (! usbMode)
+        showFound (f);
     if (findWasRunning && f.finished)
     {
         findWasRunning = false;
         int usable = 0;
         for (auto& d : f.found)
             usable += d.locked ? 0 : 1;
-        if (autoUse && f.found.size() == 1 && usable == 1 && host.getText().trim().isEmpty())
+        if (! usbMode && autoUse && f.found.size() == 1 && usable == 1 && host.getText().trim().isEmpty())
             useDevice (f.found[0]);   // first run, exactly one: just use it
         autoUse = false;
     }
 
     auto s = proc.bridge().getSettings();
-    if (! host.hasKeyboardFocus (true) && host.getText().trim() != s.host)
-        host.setText (s.host, false);
+    const auto& address = usbMode ? s.usbSerials : s.host;
+    if (! host.hasKeyboardFocus (true) && host.getText().trim() != address)
+        host.setText (address, false);
+    if (st.state == BridgeStatus::State::connected)   // reconnects keep the last count
+    {
+        std::set<int> sids;
+        for (auto& v : st.voices)
+            sids.insert (v.base);
+        offerSids (juce::jmax ((int) sids.size(), s.knobsTarget));
+    }
     bool connected = st.state == BridgeStatus::State::connected;
     c64.setStep (1, connected);
     keyboard.setStep (2, connected);
@@ -551,9 +604,10 @@ void SetupPage::refresh (const BridgeStatus& st)
     bool nowReady = connected;
     bool blocked = ! connected && st.lanBlocked;
     readyTitle = connected ? juce::String ("Ready to play") : blocked ? localnet::headline() : juce::String ("Not connected yet");
-    readyLine = connected ? "Connected to " + s.host + ". Play a key: the voices light up on the Play tab."
+    readyLine = connected ? "Connected to " + (usbMode ? juce::String ("your USBSID-Pico") : s.host) + ". Play a key: the voices light up on the Play tab."
               : blocked   ? localnet::whatToDo()
-                          : (st.message.isNotEmpty() ? st.message : juce::String ("Enter your C64U's address or press Find."));
+                          : st.message.isNotEmpty() ? st.message
+                          : juce::String (usbMode ? "Plug in a USBSID-Pico and press Connect." : "Enter your C64U's address or press Find.");
     if (blocked != lanBlocked)
     {
         lanBlocked = blocked;
@@ -625,8 +679,11 @@ void SetupPage::resized()
     addressLabel.setBounds (c.removeFromTop (16));
     c.removeFromTop (4);
     auto row = c.removeFromTop (36);
-    find.setBounds (row.removeFromRight (76));
-    row.removeFromRight (6);
+    if (! usbMode)
+    {
+        find.setBounds (row.removeFromRight (76));
+        row.removeFromRight (6);
+    }
     host.setBounds (row);
     c.removeFromTop (8);
     auto bottom = c.removeFromBottom (34);
@@ -657,10 +714,15 @@ void SetupPage::resized()
             b->setVisible (false);
         more.setBounds (c.removeFromTop (30));
         c.removeFromTop (8);
-        for (auto* comp : std::initializer_list<juce::Component*> { &passwordLabel, &password, &basesLabel, &bases, &viaLabel, &via, &videoLabel, &video })
+        for (auto* comp : std::initializer_list<juce::Component*> { &viaLabel, &via, &videoLabel, &video })
             comp->setVisible (true);
-        place (c, passwordLabel, password);
-        place (c, basesLabel, bases);
+        for (auto* comp : std::initializer_list<juce::Component*> { &passwordLabel, &password, &basesLabel, &bases })
+            comp->setVisible (! usbMode);
+        if (! usbMode)
+        {
+            place (c, passwordLabel, password);
+            place (c, basesLabel, bases);
+        }
         auto halves = c.removeFromTop (50);
         auto left = halves.removeFromLeft (halves.getWidth() / 2 - 4);
         halves.removeFromLeft (8);

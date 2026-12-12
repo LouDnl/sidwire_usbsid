@@ -12,6 +12,7 @@ juce::ValueTree BridgeSettings::toValueTree() const
 {
     juce::ValueTree t ("Bridge");
     t.setProperty ("host", host, nullptr);
+    t.setProperty ("usbSerials", usbSerials, nullptr);
     t.setProperty ("password", password, nullptr);
     t.setProperty ("layout", layout, nullptr);
     t.setProperty ("mode", mode, nullptr);
@@ -35,6 +36,7 @@ BridgeSettings BridgeSettings::fromValueTree (const juce::ValueTree& t)
     if (! t.isValid())
         return s;
     s.host = t.getProperty ("host", s.host);
+    s.usbSerials = t.getProperty ("usbSerials", s.usbSerials);
     s.password = t.getProperty ("password", s.password);
     s.layout = t.getProperty ("layout", s.layout);
     s.mode = t.getProperty ("mode", s.mode);
@@ -61,7 +63,7 @@ BridgeSettings BridgeSettings::fromValueTree (const juce::ValueTree& t)
 
 bool BridgeSettings::operator== (const BridgeSettings& o) const
 {
-    return host == o.host && password == o.password && layout == o.layout && mode == o.mode
+    return host == o.host && usbSerials == o.usbSerials && password == o.password && layout == o.layout && mode == o.mode
         && bases == o.bases && video == o.video && transport == o.transport && notePort == o.notePort
         && encoderPort == o.encoderPort && enabled == o.enabled && hearC64 == o.hearC64
         && profile == o.profile && presetsFile == o.presetsFile && knobsTarget == o.knobsTarget;
@@ -509,8 +511,8 @@ bool BridgeController::connect()
         setStatus (BridgeStatus::State::idle, "Disconnected");
         return false;
     }
-    // "usbsid": USBSID-Pico boards over USB. The host field then holds board serials
-    // (comma separated, empty = every attached board) and there is no network involved.
+    // "usbsid": USBSID-Pico boards over USB, picked by serial (empty = every attached
+    // board): no network involved.
     const bool usb = s.transport == "usbsid";
     const juce::String target = usb ? juce::String ("the USBSID-Pico boards") : s.host.trim();
     if (! usb && s.host.trim().isEmpty())
@@ -533,7 +535,7 @@ bool BridgeController::connect()
     if (usb)
     {
         std::vector<std::string> serials;
-        for (auto& t : juce::StringArray::fromTokens (s.host, ", ;", ""))
+        for (auto& t : juce::StringArray::fromTokens (s.usbSerials, ", ;", ""))
             if (t.trim().isNotEmpty())
                 serials.push_back (t.trim().toStdString());
         try

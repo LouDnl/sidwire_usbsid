@@ -288,6 +288,49 @@ TEST_CASE ("setup: more settings opens by itself when a USBSID-Pico is attached"
     SetupPage::usbsidAttached = real;
 }
 
+TEST_CASE ("setup: USB mode has no Find, and the board serials do not take over the C64U address", "[plugin]")
+{
+    const auto real = SetupPage::usbsidAttached;
+    SetupPage::usbsidAttached = [] { return false; };
+    SidBridgeProcessor proc;
+    BridgeSettings s;
+    s.host = "192.168.1.64";
+    s.transport = "usbsid";
+    s.enabled = false;
+    proc.bridge().setSettings (s);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* find = findById (*ed, "find");
+    auto* host = dynamic_cast<juce::TextEditor*> (findById (*ed, "host"));
+    REQUIRE (find != nullptr);
+    REQUIRE (host != nullptr);
+    dynamic_cast<SidBridgeEditor*> (ed.get())->showTab (SidBridgeEditor::Tab::setup);
+    pump (500);
+    CHECK_FALSE (find->isVisible());
+    CHECK (host->getText().isEmpty());
+    s.transport = "http";
+    proc.bridge().setSettings (s);
+    CHECK (waitFor ([&] { return find->isVisible(); }));
+    CHECK (host->getText() == "192.168.1.64");
+    SetupPage::usbsidAttached = real;
+}
+
+TEST_CASE ("setup: the knobs switch offers every SID", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    BridgeSettings s;
+    s.host = "127.0.0.1:" + juce::String (fake.port);
+    s.transport = "http";
+    s.bases = "D400,D420,D440,D460";
+    s.encoderPort = "-";
+    proc.bridge().setSettings (s);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* target = findById (*ed, "target");
+    REQUIRE (target != nullptr);
+    dynamic_cast<SidBridgeEditor*> (ed.get())->showTab (SidBridgeEditor::Tab::setup);   // only the shown tab refreshes
+    CHECK (waitFor ([&] { return target->getNumChildComponents() == 5; }, 4000));   // All + 4 SIDs
+}
+
 TEST_CASE ("editor lists MIDI inputs, including ones that appear after it opened", "[plugin]")
 {
     SidBridgeProcessor proc;

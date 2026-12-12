@@ -14,7 +14,7 @@ permissions:
 
 env:
   DRIVER_REPO: LouDnl/USBSID-Pico-driver
-  DRIVER_REF: master
+  DRIVER_REF: c85ff914e1b9e067296f64317c2dc8412b92e6ec   # driver master, 2026-12-12
   DRIVER_VERSION: 2.2.0
 
 concurrency:
@@ -35,6 +35,7 @@ jobs:
         with:
           repository: ${{ env.DRIVER_REPO }}
           ref: ${{ env.DRIVER_REF }}
+          fetch-depth: 0   # a pinned commit stops being a branch tip
           path: driver
       - name: Set up MSYS2
         uses: msys2/setup-msys2@v2

@@ -26,7 +26,8 @@ python3 -m venv .venv
 
 Plugin and standalone app: Setup tab, **Send via: USB** under the **More settings** button,
 which opens by itself when a board is attached. The address field holds board serials
-(comma separated); empty means every board.
+(comma separated); empty means every board. Card 1 then reads **Your USBSID-Pico**, without
+the network fields, and **Knobs and pads change** offers every SID of the attached boards.
 
 ## Configuration
 
@@ -110,8 +111,8 @@ flush   -> USBSID_Manager::FlushAll()
 
 A stage starts only when every platform of its previous stage passed. Gitea ignores
 `.github/workflows/` while `.gitea/workflows/` exists: installer workflow runs on GitHub only.
-App workflow checks out the driver repository at `master` and builds it as version 2.2.0
-(`DRIVER_REF`, `DRIVER_VERSION` at the top of each file).
+Workflows check out the driver repository at a fixed commit and build it as version 2.2.0
+(`DRIVER_REF`, `DRIVER_VERSION` at the top of each file). Tag `v2.2.0` predates the build script.
 
 Built apps: open a run of the App workflow and download `SIDwire-<platform>`. Linux and macOS come
 as a `.tar.gz` inside the download. Driver library is already packed beside each binary. Linux
