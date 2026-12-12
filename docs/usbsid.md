@@ -103,15 +103,14 @@ flush   -> USBSID_Manager::FlushAll()
 
 | File | Where | What |
 |---|---|---|
-| `.github/workflows/usbsid.yml` | GitHub | build driver library, build core, run C++ and Python tests on Linux, macOS arm64, macOS x86_64, Windows |
-| `.gitea/workflows/usbsid.yml` | Gitea | same, Linux, macOS x86_64, Windows (no Apple Silicon runner, older action pins, `usbsid/` driver repository) |
-| `.github/workflows/app.yml` | GitHub | build and test standalone, VST3 and AU with JUCE, upload them with the driver library (Linux, macOS arm64, macOS x86_64, Windows) |
+| `.github/workflows/app.yml` | GitHub | three stages on Linux, macOS arm64, macOS x86_64, Windows: driver library, then core with C++ and Python tests, then JUCE standalone, VST3 and AU |
 | `.gitea/workflows/app.yml` | Gitea | same, without macOS arm64 |
 | `.github/workflows/windows.yml` | GitHub | on a `v*` tag: driver DLLs with MSYS2, installer with MSVC |
 
-Gitea ignores `.github/workflows/` while `.gitea/workflows/` exists: installer workflow runs on
-GitHub only. usbsid and app workflows check out the driver repository at `master` and build it as
-version 2.2.0 (`DRIVER_REF`, `DRIVER_VERSION` at the top of each file).
+A stage starts only when every platform of its previous stage passed. Gitea ignores
+`.github/workflows/` while `.gitea/workflows/` exists: installer workflow runs on GitHub only.
+App workflow checks out the driver repository at `master` and builds it as version 2.2.0
+(`DRIVER_REF`, `DRIVER_VERSION` at the top of each file).
 
 Built apps: open a run of the App workflow and download `SIDwire-<platform>`. Linux and macOS come
 as a `.tar.gz` inside the download. Driver library is already packed beside each binary. Linux

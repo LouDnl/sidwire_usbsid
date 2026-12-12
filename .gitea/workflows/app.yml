@@ -1,13 +1,18 @@
-# SIDwire app on Linux, macOS and Windows: JUCE standalone, VST3 and AU (macOS), built on every
-# push and uploaded as workflow artifacts. USBSID-Pico driver library, built from the driver
-# repository, is packed beside each binary. windows.yml makes the Windows installer on v* tags.
-# Gitea Actions copy of .github/workflows/app.yml. Differences: no Apple Silicon runner, older
-# action pins, driver repository under usbsid/, MSYS2 not updated on the runner.
+# SIDwire on Linux, macOS and Windows, in three stages:
+#   driver  USBSID-Pico driver shared library (test/ci/build_shared.sh of the driver repository)
+#   core    JUCE-free core, its tests and the Python tests with that library loaded (USBSID_LIB).
+#           No board is attached: opening one must fail with a clean error.
+#   app     JUCE standalone, VST3 and AU (macOS), packed with the library and uploaded
+# windows.yml makes the Windows installer on v* tags.
+# Gitea Actions copy of .github/workflows/app.yml. Gitea ignores .github/workflows/ when
+# .gitea/workflows/ exists. Differences: no Apple Silicon runner, older action pins, driver
+# repository under usbsid/.
 name: App
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -16,7 +21,7 @@ permissions:
 
 concurrency:
   group: app-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   DRIVER_REPO: usbsid/USBSID-Pico-driver
@@ -24,8 +29,176 @@ env:
   DRIVER_VERSION: 2.2.0
 
 jobs:
+  driver:
+    name: driver ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64,   os: ubuntu-latest,  shell: bash }
+          - { name: macos-x86_64,   os: macos-15-intel, shell: bash }
+          - { name: windows-x86_64, os: windows-2022,   shell: 'msys2 {0}' }
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+
+    steps:
+      - name: Checkout USBSID-Pico driver
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DRIVER_REPO }}
+          ref: ${{ env.DRIVER_REF }}
+          path: driver
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y build-essential pkg-config libusb-1.0-0-dev
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install libusb pkgconf
+
+      - name: Set up MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          release: false
+          install: zip
+          pacboy: >-
+            toolchain:p
+            libusb:p
+            pkgconf:p
+
+      - name: Build the driver shared library
+        run: bash driver/test/ci/build_shared.sh "$DRIVER_VERSION" "$PWD/driver-lib"
+
+      - name: Upload the driver library
+        uses: actions/upload-artifact@v4
+        with:
+          name: usbsid-driver-lib-${{ matrix.name }}
+          path: |
+            driver-lib/USBSID-Pico-driver-lib-*.tar.gz
+            driver-lib/USBSID-Pico-driver-lib-*.zip
+          if-no-files-found: error
+
+  core:
+    name: core ${{ matrix.name }}
+    needs: driver
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64,   os: ubuntu-latest,  shell: bash }
+          - { name: macos-x86_64,   os: macos-15-intel, shell: bash }
+          - { name: windows-x86_64, os: windows-2022,   shell: 'msys2 {0}' }
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+
+    steps:
+      - name: Checkout SIDwire
+        uses: actions/checkout@v4
+        with:
+          path: sidwire
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y build-essential cmake pkg-config libusb-1.0-0-dev libasound2-dev libjack-dev
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install libusb cmake
+
+      - name: Set up MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          release: false
+          install: unzip
+          pacboy: >-
+            toolchain:p
+            cmake:p
+            ninja:p
+            libusb:p
+
+      - name: Download the driver library
+        uses: actions/download-artifact@v4
+        with:
+          name: usbsid-driver-lib-${{ matrix.name }}
+          path: driver-lib
+
+      - name: Unpack the driver library
+        run: |
+          mkdir -p driver-lib/unpacked
+          if [ "$RUNNER_OS" = Windows ]; then
+            unzip -qo driver-lib/USBSID-Pico-driver-lib-*.zip -d driver-lib/unpacked
+          else
+            tar -xzf driver-lib/USBSID-Pico-driver-lib-*.tar.gz -C driver-lib/unpacked
+          fi
+
+      - name: Point USBSID_LIB at the library
+        run: |
+          case "$RUNNER_OS" in
+            Linux) f=lib/libusbsiddrv.so ;;
+            macOS) f=lib/libusbsiddrv.dylib ;;
+            Windows) f=bin/usbsiddrv.dll ;;
+          esac
+          drv="$(echo "$PWD"/driver-lib/unpacked/*/)"
+          p="$drv$f"
+          test -f "$p" || { echo "missing $p"; exit 1; }
+          if [ "$RUNNER_OS" = Windows ]; then p="$(cygpath -w "$p")"; fi
+          echo "USBSID_LIB=$p" >> "$GITHUB_ENV"
+
+      - name: Configure the core
+        working-directory: sidwire/cpp
+        run: |
+          GEN=""
+          if [ "$RUNNER_OS" = Windows ]; then GEN="-G Ninja"; fi
+          cmake -S . -B build $GEN -DCMAKE_BUILD_TYPE=Release -DMSID_BUILD_PLUGIN=OFF -DMSID_COPY_PLUGINS=OFF
+
+      - name: Build the core
+        working-directory: sidwire/cpp
+        run: cmake --build build --parallel 4
+
+      - name: Test the core
+        working-directory: sidwire/cpp
+        run: ctest --test-dir build --output-on-failure --timeout 300
+
+      - name: Python tests (Linux)
+        if: runner.os == 'Linux'
+        working-directory: sidwire
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+          .venv/bin/python -m pytest -q tests
+
+      - name: Bridge finds the library and no board (Linux)
+        if: runner.os == 'Linux'
+        working-directory: sidwire
+        run: |
+          out="$(.venv/bin/python bridge.py --list-usbsid 2>&1 || true)"
+          echo "$out"
+          echo "$out" | grep -q "no USBSID-Pico opened"
+
   app:
-    name: ${{ matrix.name }}
+    name: app ${{ matrix.name }}
+    needs: core
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -54,13 +227,6 @@ jobs:
           path: sidwire
           submodules: true
 
-      - name: Checkout USBSID-Pico driver
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ env.DRIVER_REPO }}
-          ref: ${{ env.DRIVER_REF }}
-          path: driver
-
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -74,7 +240,7 @@ jobs:
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: brew install libusb pkgconf cmake
+        run: brew install libusb cmake
 
       - name: Set up MSYS2 (Windows)
         if: runner.os == 'Windows'
@@ -83,15 +249,16 @@ jobs:
           msystem: UCRT64
           update: false
           release: false
-          install: unzip zip
-          pacboy: >-
-            toolchain:p
-            libusb:p
-            pkgconf:p
+          install: unzip
 
-      - name: Build the USBSID-Pico driver library
+      - name: Download the driver library
+        uses: actions/download-artifact@v4
+        with:
+          name: usbsid-driver-lib-${{ matrix.name }}
+          path: driver-lib
+
+      - name: Unpack the driver library
         run: |
-          bash driver/test/ci/build_shared.sh "$DRIVER_VERSION" "$PWD/driver-lib"
           mkdir -p driver-lib/unpacked
           if [ "$RUNNER_OS" = Windows ]; then
             unzip -qo driver-lib/USBSID-Pico-driver-lib-*.zip -d driver-lib/unpacked
