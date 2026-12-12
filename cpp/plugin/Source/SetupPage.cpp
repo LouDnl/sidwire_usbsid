@@ -60,7 +60,7 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
     find.setColour (juce::TextButton::textColourOffId, selText);
     find.onClick = [this] { startFind(); };
     addAndMakeVisible (find);
-    more.setColour (juce::TextButton::textColourOffId, link);
+    more.setColour (juce::TextButton::textColourOffId, ui::colours::link);
     more.getProperties().set ("border", 0);
     more.setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
     more.onClick = [this] { showMore = ! showMore; resized(); };

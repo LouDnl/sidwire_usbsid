@@ -289,7 +289,8 @@ TEST_CASE ("editor lists MIDI inputs, including ones that appear after it opened
     SKIP ("Windows has no virtual MIDI ports to test with");
    #endif
     auto port = juce::MidiOutput::createNewDevice ("MSID Editor Port Test");   // a new MIDI source
-    REQUIRE (port != nullptr);
+    if (port == nullptr)
+        SKIP ("this machine cannot create virtual MIDI ports");
     CHECK (waitFor ([&] { return lists ("MSID Editor Port Test"); }, 4000));
 }
 
@@ -854,7 +855,8 @@ TEST_CASE ("profiles: the controls port comes from the profile when set to auto"
     SKIP ("Windows has no virtual MIDI ports to test with");
    #endif
     auto out = juce::MidiOutput::createNewDevice ("MSID Auto Controls");
-    REQUIRE (out != nullptr);
+    if (out == nullptr)
+        SKIP ("this machine cannot create virtual MIDI ports");
     pump (300);
     up.write ("knobs.toml", "name = \"Knobs\"\n[ports]\ncontrols = \"MSID Auto Controls\"\n"
                             "[[control]]\nport = \"controls\"\ncc = 16\nmode = \"relative-signed\"\nsteps = 16\nparam = \"resonance\"\n");
@@ -1059,7 +1061,8 @@ TEST_CASE ("standalone: an empty notes port opens the profile's notes port by it
     SKIP ("Windows has no virtual MIDI ports to test with");
    #endif
     auto keys = juce::MidiOutput::createNewDevice ("MSID Standalone Keys");
-    REQUIRE (keys != nullptr);
+    if (keys == nullptr)
+        SKIP ("this machine cannot create virtual MIDI ports");
     pump (300);
     up.write ("keys.toml", "name = \"Keys\"\n[ports]\nnotes = \"MSID Standalone Keys\"\n");
     FakeC64U fake;
