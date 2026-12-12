@@ -4,8 +4,8 @@
 # fail with a clean error, which proves the library loads and every entry point binds.
 # Gitea Actions copy of .github/workflows/usbsid.yml (git.loudai.nl). Gitea runs .gitea/workflows/
 # and ignores .github/workflows/ when this directory exists. Differences: no Apple Silicon runner,
-# older action pins, driver repository under usbsid/, MSYS2 not updated on the runner. JUCE plugin and
-# Windows installer are built by .github/workflows/windows.yml on GitHub only.
+# older action pins, driver repository under usbsid/, MSYS2 not updated on the runner. app.yml builds
+# the JUCE app; Windows installer is made on GitHub only.
 name: USBSID
 
 on:

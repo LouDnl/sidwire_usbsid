@@ -1,0 +1,193 @@
+# SIDwire app on Linux, macOS and Windows: JUCE standalone, VST3 and AU (macOS), built on every
+# push and uploaded as workflow artifacts. USBSID-Pico driver library, built from the driver
+# repository, is packed beside each binary. windows.yml makes the Windows installer on v* tags.
+# Gitea Actions copy of .github/workflows/app.yml. Differences: no Apple Silicon runner, older
+# action pins, driver repository under usbsid/, MSYS2 not updated on the runner.
+name: App
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DRIVER_REPO: usbsid/USBSID-Pico-driver
+  DRIVER_REF: master
+  DRIVER_VERSION: 2.2.0
+
+jobs:
+  app:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64,   os: ubuntu-latest,  shell: bash }
+          - { name: macos-x86_64,   os: macos-15-intel, shell: bash }
+          - { name: windows-x86_64, os: windows-2022,   shell: 'msys2 {0}' }
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+
+    steps:
+      - name: Check for Visual Studio (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path $vswhere)) { throw "Visual Studio is not installed on this runner" }
+          & $vswhere -latest -products * -property installationPath
+
+      - name: Checkout SIDwire
+        uses: actions/checkout@v4
+        with:
+          path: sidwire
+          submodules: true
+
+      - name: Checkout USBSID-Pico driver
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DRIVER_REPO }}
+          ref: ${{ env.DRIVER_REF }}
+          path: driver
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y build-essential cmake pkg-config \
+            libusb-1.0-0-dev libasound2-dev libjack-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev \
+            libxrandr-dev libxrender-dev libglu1-mesa-dev mesa-common-dev xvfb xauth
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install libusb pkgconf cmake
+
+      - name: Set up MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          release: false
+          install: unzip zip
+          pacboy: >-
+            toolchain:p
+            libusb:p
+            pkgconf:p
+
+      - name: Build the USBSID-Pico driver library
+        run: |
+          bash driver/test/ci/build_shared.sh "$DRIVER_VERSION" "$PWD/driver-lib"
+          mkdir -p driver-lib/unpacked
+          if [ "$RUNNER_OS" = Windows ]; then
+            unzip -qo driver-lib/USBSID-Pico-driver-lib-*.zip -d driver-lib/unpacked
+          else
+            tar -xzf driver-lib/USBSID-Pico-driver-lib-*.tar.gz -C driver-lib/unpacked
+          fi
+
+      - name: Configure and build (Linux)
+        if: runner.os == 'Linux'
+        working-directory: sidwire/cpp
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMSID_COPY_PLUGINS=OFF
+          xvfb-run -a cmake --build build --parallel 4
+
+      - name: Configure and build (macOS)
+        if: runner.os == 'macOS'
+        working-directory: sidwire/cpp
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMSID_COPY_PLUGINS=OFF
+          cmake --build build --parallel 4
+
+      - name: Configure and build (Windows, MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: sidwire/cpp
+        run: |
+          cmake --preset win-release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build --preset win-release --parallel
+
+      - name: Package
+        run: |
+          out="$PWD/SIDwire-${{ matrix.name }}"
+          drv="$(echo "$PWD"/driver-lib/unpacked/*/)"
+          build=sidwire/cpp/build
+          if [ "$RUNNER_OS" = Windows ]; then build=sidwire/cpp/build/win-release; fi
+          art="$build/plugin/SidBridge_artefacts/Release"
+          mkdir -p "$out/driver-licence"
+          cp sidwire/LICENSE "$out/"
+          cp "$drv"LICENSE* "$out/driver-licence/"
+          case "$RUNNER_OS" in
+            Linux)
+              cp "$art/Standalone/SIDwire" "$out/"
+              cp -R "$art/VST3/SIDwire.vst3" "$out/"
+              for d in "$out" "$out/SIDwire.vst3/Contents/x86_64-linux"; do
+                cp -L "$drv"lib/libusbsiddrv.so "$d/"
+              done
+              ;;
+            macOS)
+              cp -R "$art/Standalone/SIDwire.app" "$art/VST3/SIDwire.vst3" "$art/AU/SIDwire.component" "$out/"
+              for b in "$out"/SIDwire.app "$out"/SIDwire.vst3 "$out"/SIDwire.component; do
+                cp -L "$drv"lib/libusbsiddrv.dylib "$drv"lib/libusb-1.0.dylib "$b/Contents/MacOS/"
+                # added files break the ad-hoc seal of the bundle, sign it again
+                codesign --force --deep -s - "$b"
+              done
+              ;;
+            Windows)
+              cp "$art/Standalone/SIDwire.exe" "$out/"
+              cp -R "$art/VST3/SIDwire.vst3" "$out/"
+              for d in "$out" "$out/SIDwire.vst3/Contents/x86_64-win"; do
+                cp "$drv"bin/*.dll "$d/"
+              done
+              ;;
+          esac
+          find "$out" -maxdepth 4
+          # artifact upload drops the executable bit: pack Linux and macOS as tar
+          if [ "$RUNNER_OS" != Windows ]; then tar -czf "SIDwire-${{ matrix.name }}.tar.gz" "SIDwire-${{ matrix.name }}"; fi
+
+      - name: Upload the app (Linux, macOS)
+        if: runner.os != 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIDwire-${{ matrix.name }}
+          path: SIDwire-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+      - name: Upload the app (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIDwire-${{ matrix.name }}
+          path: SIDwire-${{ matrix.name }}
+          if-no-files-found: error
+
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        working-directory: sidwire/cpp
+        run: xvfb-run -a ctest --test-dir build --output-on-failure --timeout 300
+
+      - name: Test (macOS)
+        if: runner.os == 'macOS'
+        working-directory: sidwire/cpp
+        run: ctest --test-dir build --output-on-failure --timeout 300
+
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: sidwire/cpp
+        run: ctest --preset win-release --timeout 300

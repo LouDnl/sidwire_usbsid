@@ -1,14 +1,12 @@
-# SIDwire on Windows: build and test every push; on a v* tag, make the installer and attach it
-# to the GitHub release (which the macOS release script creates with the disk image). The installer
-# ships USBSID-Pico driver DLLs, built with MSYS2 from the driver repository and loaded by SIDwire at
-# run time to play USBSID-Pico boards. usbsid.yml tests that library on every system.
+# SIDwire Windows installer: on a v* tag, make it and attach it to the GitHub release (which the
+# macOS release script creates with the disk image). The installer ships USBSID-Pico driver DLLs,
+# built with MSYS2 from the driver repository and loaded by SIDwire at run time to play USBSID-Pico
+# boards. app.yml builds and tests the app on every push.
 name: Windows
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -24,24 +22,6 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  test:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: windows-2022
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Configure
-        working-directory: cpp
-        run: cmake --preset win-release
-      - name: Build
-        working-directory: cpp
-        run: cmake --build --preset win-release --parallel
-      - name: Test
-        working-directory: cpp
-        run: ctest --preset win-release --timeout 300
-
   release:
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: windows-2022
