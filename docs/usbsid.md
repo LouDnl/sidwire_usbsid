@@ -111,8 +111,10 @@ flush   -> USBSID_Manager::FlushAll()
 
 A stage starts only when every platform of its previous stage passed. Gitea ignores
 `.github/workflows/` while `.gitea/workflows/` exists: installer workflow runs on GitHub only.
-Workflows check out the driver repository at a fixed commit and build it as version 2.2.0
-(`DRIVER_REF`, `DRIVER_VERSION` at the top of each file). Tag `v2.2.0` predates the build script.
+Installer workflow (`Windows`) is disabled in the GitHub fork, a `v*` tag builds no installer there
+(`gh workflow enable windows.yml` turns it on again).
+Workflows check out driver repository tag `v2.3.0` and build it as version 2.3.0
+(`DRIVER_REF`, `DRIVER_VERSION` at the top of each file).
 
 Built apps: open a run of the App workflow and download `SIDwire-<platform>`. Linux and macOS come
 as a `.tar.gz` inside the download. Driver library is already packed beside each binary. Linux

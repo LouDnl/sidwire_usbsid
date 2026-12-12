@@ -25,8 +25,8 @@ concurrency:
 
 env:
   DRIVER_REPO: usbsid/USBSID-Pico-driver
-  DRIVER_REF: c85ff914e1b9e067296f64317c2dc8412b92e6ec   # driver master, 2026-12-12
-  DRIVER_VERSION: 2.2.0
+  DRIVER_REF: v2.3.0
+  DRIVER_VERSION: 2.3.0
 
 jobs:
   driver:
@@ -50,7 +50,6 @@ jobs:
         with:
           repository: ${{ env.DRIVER_REPO }}
           ref: ${{ env.DRIVER_REF }}
-          fetch-depth: 0   # a pinned commit stops being a branch tip
           path: driver
 
       - name: Install dependencies (Linux)
