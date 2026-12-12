@@ -104,7 +104,7 @@ TEST_CASE ("plugin connects and writes the init patch to both SIDs", "[plugin]")
     Rig r;
     CHECK (r.fake.at (0xD404) == 0x40);       // pulse, gate off
     CHECK (cutoffAt (r.fake) == 2047);
-    CHECK (r.proc.bridge().status().voices.size() == 6);
+    CHECK (waitFor ([&] { return r.proc.bridge().status().voices.size() == 6; }));
 }
 
 TEST_CASE ("host parameter moves reach the SID", "[plugin]")
