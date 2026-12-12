@@ -76,7 +76,7 @@ sits at `0xD400 + 0x20 * n` (`synth_bases()`), and the transport maps an address
 
 ```
 address -> logical = (address - 0xD400) // 0x20, reg = (address - 0xD400) % 0x20
-        -> USBSID_Manager::WriteRing(logical, reg, value)
+        -> USBSID_Manager::WriteRing(logical, local_slot * 0x20 + reg, value)
 flush   -> USBSID_Manager::FlushAll()
 ```
 

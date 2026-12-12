@@ -37,13 +37,22 @@ TEST_CASE ("synthBases step by 0x20")
     REQUIRE (UsbSidTransport::synthBases (3) == std::vector<uint16_t> { 0xD400, 0xD420, 0xD440 });
 }
 
+TEST_CASE ("four SIDs on one board use their own register blocks")
+{
+    Log log;
+    UsbSidTransport t (std::make_unique<FakeBackend> (log, std::vector<UsbSidSlot> { { 0, 0, 2 }, { 0, 1, 2 }, { 0, 2, 2 }, { 0, 3, 2 } }));
+    for (auto base : UsbSidTransport::synthBases (t.sidCount()))
+        t.write (static_cast<uint16_t> (base + 4), { 0x41 });
+    REQUIRE (log.writes == std::vector<std::array<int, 3>> { { 0, 0x04, 0x41 }, { 1, 0x24, 0x41 }, { 2, 0x44, 0x41 }, { 3, 0x64, 0x41 } });
+}
+
 TEST_CASE ("write maps address to logical SID and register")
 {
     Log log;
     UsbSidTransport t (std::make_unique<FakeBackend> (log, threeSids()));
     t.write (0xD424, { 0x41, 0x10 });
     t.write (0xD440 + 0x18, { 0x0F });
-    REQUIRE (log.writes == std::vector<std::array<int, 3>> { { 1, 4, 0x41 }, { 1, 5, 0x10 }, { 2, 0x18, 0x0F } });
+    REQUIRE (log.writes == std::vector<std::array<int, 3>> { { 1, 0x24, 0x41 }, { 1, 0x25, 0x10 }, { 2, 0x18, 0x0F } });
     REQUIRE (t.sidCount() == 3);
     REQUIRE (t.describe().find ("8580") != std::string::npos);
 }

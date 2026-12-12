@@ -55,8 +55,10 @@ void UsbSidTransport::write (uint16_t address, const std::vector<uint8_t>& data)
         throw TransportError ("address is not one of the " + std::to_string (slots_.size()) + " USBSID SIDs");
     if (reg + static_cast<int> (data.size()) > kSidStride)
         throw TransportError ("write crosses a SID boundary");
+    // the driver picks the board from the logical SID, the register picks the SID on that board
+    const int base = slots_[static_cast<size_t> (logical)].localSlot * kSidStride + reg;
     for (size_t i = 0; i < data.size(); ++i)
-        backend_->writeRing (logical, static_cast<uint8_t> (reg + static_cast<int> (i)), data[i]);
+        backend_->writeRing (logical, static_cast<uint8_t> (base + static_cast<int> (i)), data[i]);
 }
 
 void UsbSidTransport::beginFlush()

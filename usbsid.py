@@ -184,8 +184,10 @@ class UsbSidTransport(Transport):
             raise TransportError(f"address ${address:04X} is not one of the {len(self.slots)} USBSID SIDs")
         if reg + len(data) > SID_STRIDE:
             raise TransportError(f"write of {len(data)} bytes at ${address:04X} crosses a SID boundary")
+        # the driver picks the board from the logical SID, the register picks the SID on that board
+        base = self.slots[logical].local_slot * SID_STRIDE + reg
         for i, v in enumerate(data):
-            self._lib.writering_USBSIDMgr(self._mgr, logical, reg + i, v)
+            self._lib.writering_USBSIDMgr(self._mgr, logical, base + i, v)
         self._dirty = True
 
     def begin_flush(self) -> None:

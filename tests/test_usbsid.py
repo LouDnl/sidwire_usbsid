@@ -57,9 +57,18 @@ def test_write_maps_address_to_logical_sid_and_register():
     t = UsbSidTransport(lib=lib)
     t.write(0xD400 + 0x20 + 4, bytes([0x41, 0x10]))
     t.write(0xD400 + 2 * SID_STRIDE + 0x18, bytes([0x0F]))
-    assert lib.writes == [(1, 4, 0x41), (1, 5, 0x10), (2, 0x18, 0x0F)]
+    # logical SID 1 is the second SID of board 0 (block 0x20), SID 2 the first of board 1
+    assert lib.writes == [(1, 0x24, 0x41), (1, 0x25, 0x10), (2, 0x18, 0x0F)]
     assert t.sid_count == 3 and "6581" in t.describe() and "8580" in t.describe()
     assert [b.serial for b in t.boards] == ["SN0", "SN1"]
+
+
+def test_four_sids_on_one_board_use_their_own_register_blocks():
+    lib = FakeLib(slots=((0, 0, 2), (0, 1, 2), (0, 2, 2), (0, 3, 2)))
+    t = UsbSidTransport(lib=lib)
+    for base in synth_bases(t.sid_count):
+        t.write(base + 4, bytes([0x41]))
+    assert lib.writes == [(0, 0x04, 0x41), (1, 0x24, 0x41), (2, 0x44, 0x41), (3, 0x64, 0x41)]
 
 
 def test_serials_are_passed_in_order():
