@@ -15,6 +15,8 @@ public:
     void refresh (const BridgeStatus&);
     /// First run: search the network by itself when no address is set yet.
     void autoFindIfNeeded();
+    /// Is a USBSID-Pico attached? "More settings" opens by itself on the first yes. Tests replace it.
+    static std::function<bool()> usbsidAttached;
     std::function<void()> onStartPlaying;
     std::function<void()> onAbout;
 
@@ -30,6 +32,7 @@ private:
     void fillProfiles();
     juce::String selectedProfile() const;
     void startFind();
+    void openForUsbsid();
     void showFound (const BridgeController::FindState&);
     void useDevice (const msid::FoundDevice&);
     void choosePresetsFile();
@@ -46,6 +49,8 @@ private:
     std::vector<msid::FoundDevice> found;
     ui::Segmented via { { "DMA", "HTTP", "USB" } }, video { { "PAL", "NTSC" } };
     bool showMore = false, findWasRunning = false, autoUse = false;
+    bool usbsidSeen = false;
+    juce::uint32 usbsidChecked = 0;
 
     // 2: keyboard
     juce::Label profileLabel { {}, "Profile" }, notePortLabel { {}, "Notes in" }, encoderPortLabel { {}, "Controls in" }, mappings;

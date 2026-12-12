@@ -24,7 +24,8 @@ python3 -m venv .venv
 | `--dry-run` | log writes, open nothing |
 | `--split` | MIDI channel 1 plays SID 1, channel 2 plays SID 2, ... |
 
-Plugin and standalone app: Setup tab, **Send via: USB**. The address field holds board serials
+Plugin and standalone app: Setup tab, **Send via: USB** under the **More settings** button,
+which opens by itself when a board is attached. The address field holds board serials
 (comma separated); empty means every board.
 
 ## Configuration

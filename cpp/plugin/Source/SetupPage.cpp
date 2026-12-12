@@ -2,6 +2,8 @@
 #include "LocalNetwork.h"
 #include "Migration.h"
 
+#include <msid/UsbSidTransport.h>
+
 #include <cstring>
 
 using namespace msid;
@@ -12,6 +14,8 @@ constexpr auto kInUse = " (in use by another app)";
 const juce::String kArrow (juce::CharPointer_UTF8 (" \xe2\x86\x92 "));
 const juce::String kDot (juce::CharPointer_UTF8 (" \xc2\xb7 "));
 } // namespace
+
+std::function<bool()> SetupPage::usbsidAttached = [] { return ! UsbSidTransport::enumerate().empty(); };
 
 SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
 {
@@ -60,12 +64,14 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
     find.setColour (juce::TextButton::textColourOffId, selText);
     find.onClick = [this] { startFind(); };
     addAndMakeVisible (find);
-    more.setColour (juce::TextButton::textColourOffId, ui::colours::link);
-    more.getProperties().set ("border", 0);
-    more.setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+    more.setComponentID ("more");
+    more.getProperties().set ("border", (int) selBorder.getARGB());
+    more.setColour (juce::TextButton::buttonColourId, selBg);
+    more.setColour (juce::TextButton::textColourOffId, selText);
     more.onClick = [this] { showMore = ! showMore; resized(); };
     more.setTooltip ("Network password, SID addresses, DMA or HTTP, PAL or NTSC");
     addAndMakeVisible (more);
+    via.setComponentID ("via");
     via.onChange = [this] (int) { pushSettings(); };
     video.onChange = [this] (int) { pushSettings(); };
     via.setTooltip ("DMA needs \"Ultimate DMA Service\" on in the C64U's Network Settings; without it SIDwire uses HTTP by itself. USB plays USBSID-Pico boards: the address field then holds board serials (empty = every board).");
@@ -381,6 +387,22 @@ void SetupPage::autoFindIfNeeded()
     }
 }
 
+// USB boards are set up under "More settings": open it once when one is attached
+void SetupPage::openForUsbsid()
+{
+    if (usbsidSeen || ! isVisible())
+        return;
+    const auto now = juce::Time::getMillisecondCounter();
+    if (usbsidChecked != 0 && now - usbsidChecked < 2000)
+        return;
+    usbsidChecked = now;
+    if (! usbsidAttached())
+        return;
+    usbsidSeen = true;
+    showMore = true;
+    resized();
+}
+
 void SetupPage::startFind()
 {
     proc.bridge().startFind();
@@ -480,6 +502,7 @@ void SetupPage::refresh (const BridgeStatus& st)
     bool connected = st.state == BridgeStatus::State::connected;
     c64.setStep (1, connected);
     keyboard.setStep (2, connected);
+    openForUsbsid();
     connectButton.setButtonText (s.enabled ? "Disconnect" : "Connect");
     more.setButtonText (showMore ? juce::String ("Fewer settings") : juce::String ("More settings"));
 
@@ -619,7 +642,7 @@ void SetupPage::resized()
             c.removeFromTop (4);
         }
         c.removeFromTop (4);
-        more.setBounds (c.removeFromTop (24));
+        more.setBounds (c.removeFromTop (30));
         c64Info.setBounds (c.removeFromBottom (56));
         for (auto* comp : std::initializer_list<juce::Component*> { &passwordLabel, &password, &basesLabel, &bases, &viaLabel, &via, &videoLabel, &video })
             comp->setVisible (false);
@@ -632,7 +655,8 @@ void SetupPage::resized()
         c64Info.setVisible (false);
         for (auto& b : foundButtons)
             b->setVisible (false);
-        more.setBounds (c.removeFromTop (24));
+        more.setBounds (c.removeFromTop (30));
+        c.removeFromTop (8);
         for (auto* comp : std::initializer_list<juce::Component*> { &passwordLabel, &password, &basesLabel, &bases, &viaLabel, &via, &videoLabel, &video })
             comp->setVisible (true);
         place (c, passwordLabel, password);

@@ -3,6 +3,7 @@
 // the shared instance lock and state round trips.
 #include "FakeC64U.h"
 #include "LocalNetwork.h"
+#include "SetupPage.h"
 #include "Migration.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
@@ -269,6 +270,22 @@ TEST_CASE ("DMA is the default and falls back to HTTP when the service is off", 
     REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 5000));
     CHECK_THAT (proc.bridge().status().message.toStdString(), ContainsSubstring ("via HTTP (DMA service not reachable)"));
     CHECK (waitFor ([&] { return fake.at (0xD418) == 0x1F; }));
+}
+
+TEST_CASE ("setup: more settings opens by itself when a USBSID-Pico is attached", "[plugin]")
+{
+    const auto real = SetupPage::usbsidAttached;
+    for (bool attached : { false, true })
+    {
+        SetupPage::usbsidAttached = [attached] { return attached; };
+        SidBridgeProcessor proc;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+        auto* via = findById (*ed, "via");
+        REQUIRE (via != nullptr);
+        pump (500);
+        CHECK (via->isVisible() == attached);
+    }
+    SetupPage::usbsidAttached = real;
 }
 
 TEST_CASE ("editor lists MIDI inputs, including ones that appear after it opened", "[plugin]")

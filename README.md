@@ -65,8 +65,8 @@ run time. Unpack a driver library archive into `lib/` beside `bridge.py` (or bes
 the VST3 bundle), or point to it with `[usbsid] library` (Python) or `USBSID_LIB` (both).
 `test/ci/build_shared.sh` in the driver repository builds an archive for Linux, macOS and Windows. The
 Windows installer ships the DLLs. Linux needs libusb-1.0 installed; macOS archives bundle it. In the
-plugin or app, pick **USB** beside *Send via* on the Setup tab: its address field holds board serials
-(empty = every board). The driver is GPLv3-or-later and SIDwire is AGPLv3; GPLv3 section 13 allows
+plugin or app, pick **USB** beside *Send via* on the Setup tab (**More settings** opens by itself when a
+board is attached): its address field holds board serials (empty = every board). The driver is GPLv3-or-later and SIDwire is AGPLv3; GPLv3 section 13 allows
 combining both. Details, CI and troubleshooting:
 [docs/usbsid.md](docs/usbsid.md).
 
