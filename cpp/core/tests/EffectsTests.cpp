@@ -354,11 +354,11 @@ TEST_CASE ("effects: unison voices play a little quieter, so chords of them don'
     f.unisonVoices = 3;
     r.e->setEffects (f);
     for (int s = 0; s < 9; ++s)
-        CHECK (r.sid (s).getVolume() == 9);   // 15 / sqrt 3 = 8.7
+        CHECK (r.sid (s).getVolume() == 5);   // 15 / 3: a note peaks like one voice
     CHECK (r.sid (9).getVolume() == echoVol); // an echo plays one voice a note: as it was
     f.unisonVoices = 2;
     r.e->setEffects (f);
-    CHECK (r.sid (0).getVolume() == 11);      // 15 / sqrt 2 = 10.6
+    CHECK (r.sid (0).getVolume() == 8);       // 15 / 2 = 7.5, rounded as Python does
     f.unisonVoices = 1;
     f.filterEnv = true;                       // a SID per note, one voice: full volume
     r.e->setEffects (f);

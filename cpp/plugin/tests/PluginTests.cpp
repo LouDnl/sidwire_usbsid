@@ -1928,6 +1928,22 @@ TEST_CASE ("Effects: the panel's parameters play the C64U's 8 SIDs as layers and
     CHECK (waitFor ([&] { return proc.bridge().status().effectsInfo == "8 SIDs, 24 notes"; }));
 }
 
+TEST_CASE ("Effects: echo off with unison on: the tiles lose their Echo headings", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "poly", "24");
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsAvailable; }));
+    setParam (proc, "fx_unison_voices", 3);
+    setParam (proc, "fx_echo_repeats", 2);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().voices.back().group == "Echo 2"; }));
+    setParam (proc, "fx_echo_repeats", 0);
+    CHECK (waitFor ([&] {
+        auto st = proc.bridge().status();
+        return std::all_of (st.voices.begin(), st.voices.end(), [] (const VoiceView& v) { return v.group.isEmpty(); });
+    }));
+}
+
 TEST_CASE ("Effects: a change of layers and the note after it in one block: the note plays", "[plugin]")
 {
     FakeC64U fake;
