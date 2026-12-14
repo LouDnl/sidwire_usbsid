@@ -684,3 +684,37 @@ The player was uninstalled from the C64 (IRQ vector back at $EA31).
   0.415 (6) / 0.493 (24) / 0.448 (30), no clipping, rms 0.092 / 0.084 / 0.081; the held note as
   periodic as with 6 voices (0.97). Hidden test "hardware: unison voice mode with many SIDs"
   (MSID_WAV_DIR keeps the audio, MSID_VOLUME sets the patch volume).
+
+## Thumps from $17 / $18 with many SIDs — 2026-12-14 (0.3.2)
+- Found while recording a 30-voice demo: preset changes, Silence and the switch to 30 voices made
+  full-scale low thumps in the C64U's stream. Probe (`listen.py` recording, 30 voices, nothing
+  playing): the SID Addressing remap itself is silent; volume 0 -> 15 on all 10 SIDs in one write
+  peaks 1.000 (clipped, a 20 ms DC swing of 0.44), 15 -> 0 the same; one SID's 0 -> 15 peaks 0.284
+  and is over in ~5 ms (0.088 at 3 ms, 0.015 at 5 ms); the same change ramped over 150 ms (all 10
+  SIDs a step per 10 ms) 0.278. A pulse note's own onset moves the DC little (1 voice 0.112,
+  3 voices together 0.323, swing 0.017).
+- Hidden test "hardware: no thumps at 30 voices" (plugin's C64U audio, idle unless said), peaks
+  before -> after: preset Pluck -> Noise Drum (LP -> HP) 0.659 -> 0.10, -> Organ (filter off,
+  voices unrouted) 1.044 -> 0.19, -> Square Lead 1.043 -> 0.20, echo 3 0.586 -> 0.06, echo off +
+  unison 3 0.591 -> 0.06-0.11, Silence 1.000 -> 0.11, the note after Silence 1.000 -> 0.25-0.42
+  (the same note before it 0.25-0.34), a preset under a held unison chord 1.05 -> 0.64 (the new
+  preset's own chord 0.75). Switching Voices 30 -> As mapped -> 30 with `listen.py` recording
+  (hidden test "hardware: Voices switch, for an outside recording"): 0.88 -> 0.21. The 0.88 came
+  from the 2-SID side: the real 6581s' volume step at connect and Silence is large on its own.
+- Fix (`Flusher::setSoftModeVol`, on in the plugin for every setup, off by default so the golden
+  vectors and bridge.py's writes are unchanged): before each snapshot the Flusher decides what
+  $18 and $17's routing nibble may send. A SID with no gate and no frequency (silent: the engine
+  zeroes the frequency once a release is over) moves its volume one step a write
+  (`kSoftStepsPerWrite` = 4 steps a write over all SIDs) and switches mode / routing at volume 0;
+  a sounding SID takes a new volume at once, one SID per `kSoftJumpGapMs` (4.5 ms), and for a new
+  mode or routing dips to 0 and back in steps of 4 (`kDuckStep`, ~40 ms). The flush thread keeps
+  flushing while anything is held back, and `stop` drains it (a second at most). Note delay is
+  unchanged (median 56-66 ms, 6 or 30 voices, knob sweep or not).
+- Unison effect level: 3 voices per note start in phase, so a chord of them is 9 voices at the
+  attack; Organ (tri+pulse, sustain 15, no filter), C-E-G with unison 3, peaked 1.03 (clipped).
+  The layer SIDs now play at volume x 1/sqrt(voices) (15 -> 11 with 2, 9 with 3): 0.76. Echo SIDs
+  (one voice a note) are unchanged. The unison beat is still heard (hardware effects test: wobble
+  1.10 with 3 voices, 0.12 with 1).
+- Also: a reconnect (Voices, layout, host) keeps the preset that was chosen when the new engine's
+  patch is the same sound (it showed "Choose a preset" and the arrows started again at 0), and the
+  voice tiles repaint when only their heading changes (they kept "Layer 1" / "Echo 1" until a note).

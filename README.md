@@ -231,6 +231,12 @@ not one per SID. While SIDwire plays 30 voices, the real chips are at $D440 / $D
   as 4) so it peaks about as 2 SIDs do; the Volume knob still shows your patch's value.
 - **Knob sweeps** write to every SID in one DMA write, so notes are as quick with 30 voices as with
   6, knob moving or not (about 60 ms from key to sound with the C64U's audio streamed back).
+- **No thumps.** A SID thumps when its volume, filter mode or filter routing changes (the 6581's
+  DC, which the UltiSIDs copy), and 8 or 10 SIDs changing together added up to a full-scale thump:
+  a preset with another filter mode, Silence, connecting, an effects change. SIDwire changes those
+  registers one SID at a time. A SID that isn't sounding moves its volume a step at a time and
+  switches its filter at volume 0, where it can't be heard; a sounding SID takes a new volume at
+  once and dips for about 40 ms to take a new filter mode.
 - The C64U's own SID player can set up the SIDs for a tune ("SID Player Autoconfig"): play SID
   files on the C64U while SIDwire is disconnected.
 
@@ -251,8 +257,9 @@ a DAW saves and automates.
   triplet or 1/16 later (the arpeggiator's tempo, the host's or MIDI clock's). Feedback sets each
   repeat's level against the one before, Darken how far the filter closes by the last.
 - **Unison and drift:** 2 or 3 detuned voices per note (Spread: cents from lowest to highest).
-  Drift puts each SID a little out of tune and a little brighter or darker than the next, the same
-  every time, like an analog polysynth.
+  They start together, so each SID plays them a little quieter (volume 15 as 11 with 2 voices, as 9
+  with 3) and a chord of them doesn't clip. Drift puts each SID a little out of tune and a little
+  brighter or darker than the next, the same every time, like an analog polysynth.
 - **Filter sweep:** each note opens the filter and lets it fall back to the cutoff (Amount, Decay).
   Needs the filter on (LP, BP or HP).
 
