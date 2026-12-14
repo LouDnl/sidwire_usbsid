@@ -718,3 +718,26 @@ The player was uninstalled from the C64 (IRQ vector back at $EA31).
 - Also: a reconnect (Voices, layout, host) keeps the preset that was chosen when the new engine's
   patch is the same sound (it showed "Choose a preset" and the arrows started again at 0), and the
   voice tiles repaint when only their heading changes (they kept "Layer 1" / "Echo 1" until a note).
+
+## Unison at 1/n — 2026-12-14 (0.3.3)
+- Recording a 30-voice demo after 0.3.2: 1/sqrt(n) was enough for 3-note chords only. Probe
+  (30 voices, poly, a 3-note C-E-G and a 5-note C-E-G-C-E, `listen.py`; "thump" = the part under
+  40 Hz after a 20 Hz high-pass, as any speaker's AC coupling gives):
+
+  | chord                    | 0.3.2 raw range | thump | 0.3.3 raw range | thump |
+  |--------------------------|-----------------|-------|-----------------|-------|
+  | Thin Pulse, uni 1, 5 n   | -0.24..0.34     | 0.07  | -0.24..0.36     | 0.04  |
+  | Thin Pulse, uni 3, 5 n   | -0.08..1.00     | 0.31  | -0.01..0.50     | 0.15  |
+  | Organ, uni 1, 5 n        | -0.58..0.54     | 0.13  | -0.58..0.57     | 0.20  |
+  | Organ, uni 3, 3 n        | -0.91..0.79     | 0.20  | -0.35..0.32     | 0.12  |
+  | Organ, uni 3, 5 n        | (clipped)       |       | -0.73..0.00     | 0.19  |
+
+- The stream passes DC. Narrow pulses and tri+pulse have DC of their own (Thin Pulse sits at
+  +0.25, Organ at -0.37 with 15 voices), and in-phase unison voices add it up as they add up the
+  peak: a 5-note chord with unison 3 at 1/sqrt(3) reached full scale. At 1/n a note of n voices
+  peaks like one voice, and a unison chord's peak and DC thump are those of the same chord without
+  unison. Once the voices drift apart it is ~4.8 dB quieter than without unison (3 voices). 2
+  voices: 15 / 2 = 7.5 rounds (as Python does) to 8.
+- Hardware tests: "no thumps at 30 voices" passes (held unison chord 0.30, a preset under it 0.52,
+  the Organ chord 0.43, was 0.75); "effects on the C64U": unison wobble 1.33 with 3 voices, 0.14
+  with 1.

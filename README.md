@@ -257,8 +257,8 @@ a DAW saves and automates.
   triplet or 1/16 later (the arpeggiator's tempo, the host's or MIDI clock's). Feedback sets each
   repeat's level against the one before, Darken how far the filter closes by the last.
 - **Unison and drift:** 2 or 3 detuned voices per note (Spread: cents from lowest to highest).
-  They start together, so each SID plays them a little quieter (volume 15 as 11 with 2 voices, as 9
-  with 3) and a chord of them doesn't clip. Drift puts each SID a little out of tune and a little
+  They start together, so each SID plays them quieter (volume 15 as 8 with 2 voices, as 5 with 3):
+  a note peaks like one voice, and a chord of them like the same chord without unison. Drift puts each SID a little out of tune and a little
   brighter or darker than the next, the same every time, like an analog polysynth.
 - **Filter sweep:** each note opens the filter and lets it fall back to the cutoff (Amount, Decay).
   Needs the filter on (LP, BP or HP).
