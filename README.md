@@ -204,6 +204,8 @@ release of [dantaipan/sidwire](https://github.com/dantaipan/sidwire/releases).
 The C64U has two UltiSIDs (emulated SIDs), and its "UltiSID Range Split" setting can split each
 into four independent SIDs, each with its own filter. **Voices** (Setup → More settings) uses that:
 
+![SIDwire's Setup tab with More settings open: the network password, the SID addresses, and Voices set to 24](docs/sidwire-setup.png)
+
 | Voices | SIDs | What SIDwire sets in the C64U's SID Addressing |
 |---|---|---|
 | **As mapped** (the default) | whatever the C64U maps | nothing |
@@ -238,6 +240,8 @@ With 8 SIDs or more in Poly layout, an **Effects** button appears on Play. It op
 sound cards: four effects that use what one SID can't do for another, a filter, volume and sound
 of its own. They work with every voice mode (arpeggiator included), and each is a plugin parameter
 a DAW saves and automates.
+
+![The Effects panel at 24 voices: two layers, one echo repeat, 2-voice unison with drift and the filter sweep, with a C major chord held across the layers and the echo](docs/sidwire-effects.png)
 
 - **Layers (1 to 4):** every note plays on each layer, a group of SIDs with its own sound, transpose,
   detune and level. Layer 1 plays the preset at the top, and the knobs change it. Each other layer

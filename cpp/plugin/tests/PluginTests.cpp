@@ -1971,6 +1971,8 @@ TEST_CASE ("Effects snapshot: 24 voices, two layers and an echo", "[.snapshot]")
     FakeC64U fake;
     SidBridgeProcessor proc;
     connectTo (proc, fake, "auto", "poly", "24");
+    proc.setCurrentProgram (4);   // the README shot: a filtered preset, so the sweep has something to open
+    REQUIRE (waitFor ([&] { return proc.bridge().status().presetName == "Resonant Sweep"; }));
     setParam (proc, "fx_layers", 2);
     setParam (proc, "fx_layer2_transpose", 12);
     setParam (proc, "fx_layer2_level", 70);
@@ -2262,7 +2264,7 @@ TEST_CASE ("Setup snapshot: More settings closed and open", "[.snapshot]")
 {
     FakeC64U fake;
     SidBridgeProcessor proc;
-    connectTo (proc, fake);
+    connectTo (proc, fake, "auto", "poly", "24");   // the README shot: Voices in use
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     auto* editor = dynamic_cast<SidBridgeEditor*> (ed.get());
     REQUIRE (editor != nullptr);
