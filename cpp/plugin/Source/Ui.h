@@ -197,6 +197,7 @@ struct Voice
 {
     juce::String where, note;
     bool on = false;
+    juce::String group;   // effects: the tile's heading ("Layer 2", "Echo 1") instead of "SID n"
 };
 
 class VoiceStrip : public juce::Component

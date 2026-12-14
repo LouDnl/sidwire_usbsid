@@ -20,12 +20,17 @@ There are two front ends, and both use the same engine:
 
 ## What it does
 
-- Seven voice modes: **poly** (3 voices per SID, 6 with two; the oldest note is stolen),
+- Seven voice modes: **poly** (3 voices per SID, 6 with two, up to 30 with the C64U's split
+  UltiSIDs; the oldest note is stolen),
   **mono** (legato), **unison** (every voice, detuned), **octave**, **fifth** and **chord**
   (each note stacked +12 / +7 / +7 and +12), and an **arpeggiator** (1/4 to 1/32 including
   triplets; up, down, up-down, random, as played; 1-3 octaves; gate). The arpeggiator follows
   MIDI clock when it arrives, otherwise the DAW's tempo (plugin) or a BPM setting.
-- Split layout: MIDI channel 1 plays SID 1 and channel 2 plays SID 2, each with its own patch.
+- Split layout: MIDI channel 1 plays SID 1, channel 2 plays SID 2, and so on, each with its own
+  patch.
+- **24 or 30 voices** if you ask for them: SIDwire can split the C64U's two UltiSIDs into 8 SIDs
+  while it is connected (see [Voices](#more-voices-24-or-30)), and then play them as
+  [effects](#effects-24-or-30-voices): layers, echo, unison and drift, a filter sweep per note.
 - Any MIDI keyboard: a **controller profile** says what its knobs, faders, pads and buttons do
   (see [Your controller](#your-controller-profiles)). Profiles for a generic keyboard and the
   M-Audio Oxygen 49 MKV are included.
@@ -127,7 +132,7 @@ To use it:
      Network** has a switch for it.
    - **SID addresses** is empty by default, which means Auto: SIDwire asks the C64U which SIDs
      it has mapped (in its "SID Addressing" settings) and plays exactly those. One SID gives 3
-     voices, two give 6, and up to four give 12. The empty field shows the addresses in use,
+     voices, two give 6, and so on. The empty field shows the addresses in use,
      and its tooltip says what is at each one. If the C64U's settings can't be read, SIDwire
      uses $D400 and $D420 and says so at the bottom of Setup. You can also type addresses
      yourself, e.g. `D400,D420`.
@@ -139,6 +144,8 @@ To use it:
    - **No chips in the sockets?** Auto plays the UltiSIDs, so SIDwire works fully with the
      C64U's emulated SIDs alone. An empty socket (the C64U shows "None" as its detected chip)
      is skipped, unless nothing else is mapped.
+   - **Voices** (under "More settings"): **As mapped** plays the SIDs above. **24 voices** and
+     **30 voices** set the C64U up for more; see [More voices](#more-voices-24-or-30).
    - **Your keyboard**: pick your controller's **Profile**. **Notes in** can open a keyboard
      directly (lowest latency in the standalone app; host MIDI is then ignored). **Controls in**
      is a second input for knobs and buttons; "Auto" uses the one named in the profile.
@@ -191,6 +198,66 @@ JUCE" footnote on Setup; in the standalone app also SIDwire menu → About SIDwi
 be switched off in About) and has SIDwire → Check for Updates…; the plugin checks only when
 you press "Check for updates" in About. Nothing is sent beyond a request for the latest
 release of [dantaipan/sidwire](https://github.com/dantaipan/sidwire/releases).
+
+### More voices: 24 or 30
+
+The C64U has two UltiSIDs (emulated SIDs), and its "UltiSID Range Split" setting can split each
+into four independent SIDs, each with its own filter. **Voices** (Setup → More settings) uses that:
+
+| Voices | SIDs | What SIDwire sets in the C64U's SID Addressing |
+|---|---|---|
+| **As mapped** (the default) | whatever the C64U maps | nothing |
+| **24 voices** | 8 UltiSIDs, $D400 to $D4E0 | the sockets unmapped, UltiSID 1 at $D400 and 2 at $D480, Range Split 1/4 (A5,A6) |
+| **30 voices** | the two sockets at $D440 / $D460, then 8 UltiSIDs, $D480 to $D560 | the sockets at $D440 and $D460, UltiSID 1 at $D480 and 2 at $D500, Range Split 1/4 (A5,A6) |
+
+The SIDs sit side by side with no gap, so SIDwire sends one DMA write for every SID a change touches,
+not one per SID. While SIDwire plays 30 voices, the real chips are at $D440 / $D460, not $D400.
+
+- **The C64U is only borrowed.** SIDwire changes these settings when it connects. It never saves
+  them to flash, and it puts back what it changed when it disconnects, quits, or you go back to
+  As mapped. If it can't (it was force-quit, or the C64U was off the network), it does so on its
+  next connect, and a power cycle of the C64U undoes them too. It changes nothing else, mixer
+  included.
+- **Poly** spreads notes over every voice. In **split** layout each SID gets a MIDI channel:
+  channels 1 to 8 (24) or 1 to 10 (30), and "Knobs and pads change" lists every SID. A profile
+  that ignores a channel's notes (the Oxygen ignores channel 10, its pads) leaves that SID unplayed.
+- **The mixer**: the C64U's Audio Mixer has one volume and pan per UltiSID, so the four parts of an
+  UltiSID share them. With 30 voices the real chips sound a little different from the UltiSIDs
+  (and are panned as your mixer has them).
+- **Unison** voice mode plays every voice on the note, so 8 or 10 SIDs would add up past what the
+  C64U's mix can take. SIDwire turns each SID down in Unison (8 SIDs: volume 15 plays as 5, 10 SIDs
+  as 4) so it peaks about as 2 SIDs do; the Volume knob still shows your patch's value.
+- **Knob sweeps** write to every SID in one DMA write, so notes are as quick with 30 voices as with
+  6, knob moving or not (about 60 ms from key to sound with the C64U's audio streamed back).
+- The C64U's own SID player can set up the SIDs for a tune ("SID Player Autoconfig"): play SID
+  files on the C64U while SIDwire is disconnected.
+
+### Effects (24 or 30 voices)
+
+With 8 SIDs or more in Poly layout, an **Effects** button appears on Play. It opens a panel over the
+sound cards: four effects that use what one SID can't do for another, a filter, volume and sound
+of its own. They work with every voice mode (arpeggiator included), and each is a plugin parameter
+a DAW saves and automates.
+
+- **Layers (1 to 4):** every note plays on each layer, a group of SIDs with its own sound, transpose,
+  detune and level. Layer 1 plays the preset at the top, and the knobs change it. Each other layer
+  plays a preset of its own, or "Same as layer 1", which follows every change to layer 1: a second
+  layer at +12 is the same sound an octave up, at +7 a fifth, at +5 cents a thicker one.
+- **Echo (up to 3 repeats):** layer 1 plays again on SIDs of its own, a 1/4, 1/8, dotted 1/8, 1/8
+  triplet or 1/16 later (the arpeggiator's tempo, the host's or MIDI clock's). Feedback sets each
+  repeat's level against the one before, Darken how far the filter closes by the last.
+- **Unison and drift:** 2 or 3 detuned voices per note (Spread: cents from lowest to highest).
+  Drift puts each SID a little out of tune and a little brighter or darker than the next, the same
+  every time, like an analog polysynth.
+- **Filter sweep:** each note opens the filter and lets it fall back to the cutoff (Amount, Decay).
+  Needs the filter on (LP, BP or HP).
+
+The SIDs are shared out under the panel, for example "Layer 1: 4 SIDs, 12 notes · Layer 2: 3 SIDs,
+9 notes · echo: 1 SID, 3 notes each". Echo repeats take one SID each, the layers share the rest.
+Unison and the filter sweep give each note a SID of its own, so a layer then plays as many notes
+at once as it has SIDs. Changing the number of layers or repeats, or turning unison or the sweep
+on or off, ends the notes that sound; everything else changes as you play. The voice tiles are
+headed by layer and echo. The Python bridge (`bridge.py`) has none of the effects.
 
 ### On Windows
 

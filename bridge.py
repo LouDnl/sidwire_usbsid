@@ -70,8 +70,18 @@ def resolve_profile(cfg: dict, config_path: str, override: str | None) -> Profil
 
 # ---------------------------------------------------------------- SID detection
 
-def detect_sids(host: str, password: str = "") -> dict[int, list[str]]:
-    """Ask the C64U which SIDs answer at which address: {address: [source, ...]}."""
+def split_lines(value: str) -> list[int]:
+    """"1/4 (A7,A8)" -> [0x80, 0x100]; "Off" -> []."""
+    import re
+    return [1 << int(n) for n in re.findall(r"A(\d+)", value)]
+
+
+def detect_sids(host: str, password: str = "", expand_split: bool = False) -> dict[int, list[str]]:
+    """Ask the C64U which SIDs answer at which address: {address: [source, ...]}.
+
+    "UltiSID Range Split" makes each UltiSID 2 or 4 SIDs, at its address with the split address
+    lines added. With expand_split every part is listed ("UltiSID 1.1" .. "UltiSID 1.4"); without,
+    only the part at the UltiSID's own address (as SIDwire's Auto does)."""
     h = {"X-Password": password} if password else {}
 
     def get(cat: str) -> dict:
@@ -82,6 +92,7 @@ def detect_sids(host: str, password: str = "") -> dict[int, list[str]]:
     addr, sockets = get("SID Addressing"), get("SID Sockets Configuration")
     found: dict[int, list[str]] = {}
     undetected: list[tuple[int, str]] = []   # empty sockets report "None": used only if nothing else is
+    lines = split_lines(addr.get("UltiSID Range Split", "Off")) if expand_split else []
     for n in (1, 2):
         a = addr.get(f"SID Socket {n} Address", "Unmapped")
         if sockets.get(f"SID Socket {n}") == "Enabled" and a.startswith("$"):
@@ -91,8 +102,15 @@ def detect_sids(host: str, password: str = "") -> dict[int, list[str]]:
             else:
                 found.setdefault(int(a[1:], 16), []).append(f"socket {n} ({chip})")
         a = addr.get(f"UltiSID {n} Address", "Unmapped")
-        if a.startswith("$"):
+        if a.startswith("$") and not lines:
             found.setdefault(int(a[1:], 16), []).append(f"UltiSID {n}")
+        elif a.startswith("$"):
+            for part in range(1 << len(lines)):
+                at = int(a[1:], 16)
+                for i, line in enumerate(lines):
+                    if part >> i & 1:
+                        at |= line
+                found.setdefault(at, []).append(f"UltiSID {n}.{part + 1}")
     if not found:
         for base, source in undetected:
             found.setdefault(base, []).append(source)

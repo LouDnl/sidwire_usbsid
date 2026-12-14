@@ -84,8 +84,10 @@ bool SidState::gateOffPending (int voice) const
     return (committed[c] & GATE) && ! (regs[c] & GATE);
 }
 
-Batch SidState::snapshot (bool strictOrder)
+Batch SidState::snapshot (bool strictOrder, size_t* firstPhase)
 {
+    if (firstPhase)
+        *firstPhase = 0;
     DirtySet d = takeDirty();
     if (d == 0)
         return {};
@@ -108,6 +110,8 @@ Batch SidState::snapshot (bool strictOrder)
     if (! split)
     {
         writes = chunks (d);
+        if (firstPhase)
+            *firstPhase = writes.size();
     }
     else
     {
@@ -118,6 +122,8 @@ Batch SidState::snapshot (bool strictOrder)
         DirtySet data = d & ~ctrl;
         if (data)
             writes = chunks (data, kNumRegs, staged.data());
+        if (firstPhase)
+            *firstPhase = writes.size();
         auto c = chunks (ctrl);
         writes.insert (writes.end(), c.begin(), c.end());
     }

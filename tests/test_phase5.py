@@ -239,6 +239,20 @@ def test_detect_sids(monkeypatch):
     pages["SID Addressing"].update({"SID Socket 2 Address": "Unmapped", "UltiSID 1 Address": "Unmapped"})
     assert bridge.detect_sids("x") == {0xD400: ["socket 1 (none detected)"]}
 
+    # the UltiSIDs split in four (the 24 voice setup in SIDwire): 8 SIDs, listed only when asked
+    pages["SID Addressing"].update({"SID Socket 1 Address": "Unmapped", "UltiSID 1 Address": "$D400",
+                                    "UltiSID 2 Address": "$D420", "UltiSID Range Split": "1/4 (A7,A8)"})
+    assert bridge.detect_sids("x") == {0xD400: ["UltiSID 1"], 0xD420: ["UltiSID 2"]}
+    eight = bridge.detect_sids("x", expand_split=True)
+    assert list(eight) == [0xD400, 0xD420, 0xD480, 0xD4A0, 0xD500, 0xD520, 0xD580, 0xD5A0]
+    assert eight[0xD400] == ["UltiSID 1.1"] and eight[0xD5A0] == ["UltiSID 2.4"]
+    # around the sockets (30 voices): 10 SIDs
+    pages["SID Addressing"].update({"SID Socket 1 Address": "$D400", "SID Socket 2 Address": "$D420",
+                                    "UltiSID 1 Address": "$D440", "UltiSID 2 Address": "$D460"})
+    pages["SID Sockets Configuration"].update({"SID Detected Socket 1": "6581", "SID Detected Socket 2": "6581"})
+    assert list(bridge.detect_sids("x", expand_split=True)) == [
+        0xD400, 0xD420, 0xD440, 0xD460, 0xD4C0, 0xD4E0, 0xD540, 0xD560, 0xD5C0, 0xD5E0]
+
 
 def test_instance_lock(tmp_path):
     import subprocess, sys

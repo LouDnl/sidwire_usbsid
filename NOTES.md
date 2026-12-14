@@ -621,3 +621,66 @@ The player was uninstalled from the C64 (IRQ vector back at $EA31).
 - Spacing: 4 px between segmented buttons; the selected Play/Setup tab is outlined like chips;
   VOICE MODE and VOICES share a 76 px label column, and the six voice tiles span exactly the
   voice-mode row. Output card 190 px (Oscillator 188, Filter 214).
+
+## More voices: the UltiSIDs split in four — 2026-12-14
+- "SID Addressing" has `UltiSID Range Split`: Off, 1/2 (A5|A6|A7|A8), 1/4 (A5,A6), 1/4 (A5,A8),
+  1/4 (A7,A8) (firmware 1.2.1; the setting is shared by both UltiSIDs). Each part is an independent
+  SID (own filter) at the UltiSID's address with the split lines added. `Ext DualSID Range Split`
+  (Off, A5..A9) is for dual-SID boards in the sockets: not used.
+- Checked on the C64U (probe script: PUT the settings unsaved, a tone per SID alone, then all held,
+  listen.py; restored after): 24 = sockets Unmapped, UltiSID 1/2 at $D400/$D420, split 1/4 (A7,A8)
+  → $D400 $D480 $D500 $D580 / $D420 $D4A0 $D520 $D5A0, all 8 distinct and all 8 tones in the held
+  chord. 30 = UltiSIDs at $D440/$D460 instead, sockets kept at $D400/$D420 → 10 distinct SIDs.
+  The real 6581s came out ~2.6 dB louder than the UltiSIDs (socket 2 is at +3 dB in the mixer).
+- Config changes: `PUT /v1/configs/SID%20Addressing/<item>?value=<value>` (value URL-encoded,
+  "1%2F4%20%28A7%2CA8%29"); a refused value answers 200 with a non-empty "errors". Not saved to
+  flash unless `configs:save_to_flash`, which SIDwire never calls.
+- SIDwire (Setup → More settings → Voices: As mapped | 24 | 30, `BridgeSettings::voices`): on
+  connect it saves the old values of the five items it sets (Application Support/
+  SIDwire.c64u-restore, per host) before changing anything, then plays every split part
+  (`detectSids (..., expandSplit = true)`); fewer than 8 UltiSID parts → puts everything back and
+  plays the C64U's own mapping. Puts back on disconnect / quit / As mapped; a leftover file entry
+  (killed, C64U away) is put back on the next connect. Auto with Voices "As mapped" ignores a
+  range split (only each UltiSID's own address), so more voices are never used unasked.
+- Hardware test "hardware: Voices 24 and 30 on the C64U" (split, one note per channel through the
+  plugin's C64U audio, DMA): every SID heard at its own pitch; SID Addressing as before afterwards.
+- Knob sweeps write every SID (one DMAWRITE per SID per flush): note onset in the plugin's C64U
+  audio, median / max, 6 voices: 58.6 / 62.8 ms still, 68.0 / 74.6 ms while sweeping the cutoff;
+  30 voices: 57.9 / 61.9 still, 92.1 / 129.8 while sweeping (~58 ms of it is the audio stream
+  path). Merging adjacent SIDs' writes into one DMAWRITE would cut it (they sit in pairs or fours
+  with A7/A8), but needs the Flusher to fill the gaps from its state; not done.
+- **Then: contiguous layouts and one DMA write per flush.** The A7/A8 layouts leave gaps between SIDs,
+  and Auto Address Mirroring may put a mirror in a gap, so a write across one isn't safe. Split
+  1/4 (A5,A6) gives four SIDs $20 apart: 24 = sockets Unmapped, UltiSID 1 at $D400, 2 at $D480 →
+  $D400..$D4E0; 30 = sockets at $D440/$D460, UltiSIDs at $D480/$D500 → $D440..$D560 (the real chips
+  move off $D400 while SIDwire plays). Probe (multisid_probe.py 24c / 30c): every SID its own
+  pitch, and one 256 / 320-byte DMAWRITE started all 8 / 10 tones at once. `Flusher::setMergeSpan`
+  (DMA, more than 2 SIDs): each batch goes as one write from the lowest to the highest changed
+  address, the bytes between from the shadow registers (the unused $19-$1F of each SID get zeros,
+  as the probe wrote); a gate that must wait for its rates (strict order) goes in a second write.
+  Note delay, 30 voices, sweeping the cutoff: 60.8 / 69.7 ms (was 92.1 / 129.8); still 59.5 / 60.8.
+- **Effects (Play → Effects, 8 SIDs or more in poly layout; C++ only).** `msid::Effects`, given by
+  `Engine::setEffects`; layers and echo repeats are `Part`s (role layer / echo; a repeat plays no
+  MIDI, channel -1), SIDs shared by `sidBudget` (repeats one SID each from the end, layers the
+  rest). A "same as layer 1" layer and the repeats follow layer 1's patch (`syncFollowers`).
+  Pitch offsets go through `pitchOffset` (stack / unison offset + transpose + detune + drift) and
+  cutoffs through `cutoffFor` (darken, drift, the sweep): both are the old values when the
+  effects are off, so the golden vectors are unchanged. Unison > 1 voice or the sweep: a SID per
+  note (`allocSid`). Echo: note-on / note-off events queued at k × the echo time, played in
+  `service()` (every 2 ms while echo or the sweep is on). One echo per note, not per unison voice.
+  The plugin applies effects parameters before the MIDI of the same tick (`syncEffects`): a
+  change of layers releases what sounds and must not cut a note sent just after it.
+- Hardware test "hardware: effects on the C64U" (Voices 24, the plugin's C64U audio): a layer at
+  +12 takes the 2nd harmonic of a 50% pulse from 0.000 to ~0.97 of the fundamental; echo 1/8 at
+  120 BPM, feedback 50%: 0.180 / 0.091 / 0.048 rms 250 ms apart, silent between; sweep (saw, LP,
+  cutoff 40, amount 80%, decay 0.5 s): harmonic centroid 6.2 at the start, 1.9 after 0.9 s;
+  unison 3 voices × 30 cents at C5: the level beats 0.16..0.48, one voice steady.
+- **Unison voice mode with many SIDs clipped** (found by the user; I had only unit-tested its
+  spread). Every voice plays the note and they start in phase, so the SIDs add up: held C3 at
+  volume 15, peak / clipped samples of the plugin's C64U audio: 6 voices 0.387 / 0; 24 voices
+  1.027 / 73; 30 voices 1.024 / 1951 (unclipped it would be ~1.46 and ~1.21: peak scales with the
+  volume register, 24 voices 0.778 at 8, 0.430 at 4). Fix: in unison a part over more than 2 SIDs
+  plays each at volume x 2.5 / SIDs (`kUnisonSids`; 8 SIDs 15 -> 5, 10 SIDs 15 -> 4). After: peak
+  0.415 (6) / 0.493 (24) / 0.448 (30), no clipping, rms 0.092 / 0.084 / 0.081; the held note as
+  periodic as with 6 voices (0.97). Hidden test "hardware: unison voice mode with many SIDs"
+  (MSID_WAV_DIR keeps the audio, MSID_VOLUME sets the patch volume).

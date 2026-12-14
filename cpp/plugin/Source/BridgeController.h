@@ -14,6 +14,7 @@
 
 #include "msid/Engine.h"
 #include "msid/DmaSocketTransport.h"
+#include "msid/RestGet.h"
 #include "msid/SidDetect.h"
 #include "msid/Finder.h"
 #include "msid/HttpTransport.h"
@@ -37,6 +38,8 @@ struct BridgeSettings
     juce::String layout = "poly";        // poly | split
     juce::String mode = "poly";          // poly | mono
     juce::String bases = "auto";         // "auto" = what the C64U has mapped; else SID base addresses (hex, comma separated)
+    juce::String voices = "mapped";      // mapped (the SIDs the C64U maps) | 24 (8 UltiSIDs) | 30 (8 UltiSIDs + the sockets):
+                                         // 24 and 30 change the C64U's SID addressing while connected (see sidrestore)
     juce::String video = "PAL";          // PAL | NTSC
     juce::String transport = "dma";      // dma (Ultimate DMA Service, TCP 64; falls back to HTTP) | http
     juce::String notePort;               // direct MIDI input for notes ("" = host MIDI)
@@ -59,6 +62,7 @@ struct VoiceView
     int note = -1;
     bool gated = false;
     int pitch = -1;                      // the note it sounds (note + a stack's interval), -1 = not gated
+    juce::String group;                  // effects: "Layer 2", "Echo 1" ("" = none)
 };
 
 struct BridgeStatus
@@ -82,8 +86,21 @@ struct BridgeStatus
     juce::String presetName;
     juce::String layout;
     std::vector<VoiceView> voices;
+    bool effectsAvailable = false;       // 8 SIDs or more in poly layout: the Effects panel can be used
+    juce::String effectsInfo;            // what the effects do with the SIDs, e.g. "Layer 1: 4 SIDs, 4 notes"
     std::bitset<128> held;               // notes held on the notes inputs (any channel): the on-screen keyboard
 };
+
+/// The effects parameters (fx_*): host / GUI -> engine only.
+struct FxParams
+{
+    juce::RangedAudioParameter *layers = nullptr, *echoRepeats = nullptr, *echoTime = nullptr, *echoFeedback = nullptr,
+                               *echoDarken = nullptr, *unisonVoices = nullptr, *unisonSpread = nullptr, *drift = nullptr,
+                               *filterEnv = nullptr, *envAmount = nullptr, *envDecay = nullptr;
+    std::array<juce::RangedAudioParameter*, 4> preset {}, transpose {}, detune {}, level {};   // by layer (no preset for layer 1)
+};
+/// The engine's effects as the parameters have them.
+msid::Effects effectsFrom (const FxParams&);
 
 /// Plugin parameters the bridge keeps in sync with the engine's patch.
 struct BridgeParams
@@ -99,6 +116,7 @@ struct BridgeParams
     juce::RangedAudioParameter* arpOctaves = nullptr;                     // int 1..3
     juce::RangedAudioParameter* arpGate = nullptr;                        // int 5..100 (%)
     juce::RangedAudioParameter* arpBpm = nullptr;                         // int 40..240: when the host gives no tempo
+    FxParams fx;
 };
 
 /// Velocity response choices, in parameter order (msid::Engine::setVelocity names).
@@ -185,9 +203,16 @@ private:
     void startAudio (const BridgeSettings&);
     /// The SID addresses to drive: the C64U's mapping for 'auto', else the typed list (sets sidsInfo).
     std::vector<uint16_t> sidBases (const BridgeSettings&, const juce::String& hostOnly, int port);   // the C64U's audio stream; retried by run() until it starts
+    /// Voices 24 / 30: sets the C64U's SID addressing, first saving what it replaces (sidrestore).
+    /// With Voices "mapped", puts back what an earlier run left changed. False with problem set
+    /// when 24 / 30 couldn't be set up (then nothing stays changed).
+    bool applyVoices (const BridgeSettings&, const juce::String& hostOnly, int port, juce::String& problem);
+    /// Puts back what applyVoices changed (kept for the next connect when the C64U doesn't answer).
+    void restoreVoices();
     void disconnect();
     void drainEvents();
     void syncParams();
+    void syncEffects();
     void route (const msid::MidiEvent& e, msid::Port port);
     bool learnFeed (const msid::MidiEvent& e, msid::Port port);
     void learnTick (double now);
@@ -233,6 +258,7 @@ private:
     std::atomic<bool> standaloneApp { false };
     std::atomic<double> hostBpm { 0.0 }, tempoNow { 120.0 };
     std::string lastArpKey;
+    msid::Effects lastFx;   // the effects parameters as last given to the engine
 
     // host MIDI: lock-free single producer (audio) / single consumer (bridge thread)
     static constexpr int kFifoSize = 4096;
@@ -265,6 +291,8 @@ private:
     AudioStreamReceiver audio;
     juce::String audioError;
     juce::String sidsInfo, sidAddresses;  // BridgeStatus::sids / sidAddresses
+    struct ChangedSids { juce::String key, host, password; int port = 80; msid::ConfigItems from; };
+    std::optional<ChangedSids> changedSids;   // the C64U's SID addressing as it was before Voices 24 / 30
     bool sidsProblem = false;
     bool lanDenied = false;                // the last Local Network check (while not connected)
     double lastLanCheck = -100;

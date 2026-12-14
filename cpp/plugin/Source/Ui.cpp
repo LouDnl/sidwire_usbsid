@@ -245,6 +245,22 @@ void LookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, 
         return;
     }
     g.setFont (getTextButtonFont (b, b.getHeight()));
+    if (int dir = b.getProperties().getWithDefault ("disclosure", 0); dir != 0)   // 1 = opens (down), -1 = closes (up)
+    {
+        // the text with a chevron after it, centred together: drawn like the preset arrows
+        auto f = getTextButtonFont (b, b.getHeight());
+        float tw = juce::GlyphArrangement::getStringWidth (f, b.getButtonText()), gap = 6.0f, cw = 9.0f;
+        auto r = b.getLocalBounds().toFloat();
+        float x = r.getCentreX() - (tw + gap + cw) / 2, cy = r.getCentreY();
+        g.drawText (b.getButtonText(), juce::Rectangle<float> (x, r.getY(), tw + 1, r.getHeight()), juce::Justification::centredLeft, false);
+        float cx = x + tw + gap + cw / 2, h = 2.5f * (float) dir;
+        juce::Path p;
+        p.startNewSubPath (cx - cw / 2, cy - h);
+        p.lineTo (cx, cy + h);
+        p.lineTo (cx + cw / 2, cy - h);
+        g.strokePath (p, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        return;
+    }
     int padLeft = b.getProperties().getWithDefault ("padLeft", 0);   // room for an icon / dot
     g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (8, 2).withTrimmedLeft (padLeft),
                       padLeft > 0 ? juce::Justification::centredLeft : juce::Justification::centred, 1, 1.0f);
@@ -499,6 +515,46 @@ void VoiceStrip::paint (juce::Graphics& g)
     constexpr int gap = 6;
     auto r = getLocalBounds();
     int n = (int) voices.size();
+    if (n > 12 && n % 3 == 0)
+    {
+        // many SIDs (Voices 24 / 30): a tile per SID, its three voices as small cells in it
+        int sids = n / 3;
+        int w = (r.getWidth() - gap * (sids - 1)) / sids;
+        for (int sid = 0; sid < sids; ++sid)
+        {
+            auto tile = (sid + 1 == sids ? r : r.removeFromLeft (w)).toFloat();
+            r.removeFromLeft (gap);
+            g.setColour (panel);
+            g.fillRoundedRectangle (tile, 8.0f);
+            if (! panelEdge.isTransparent())
+            {
+                g.setColour (panelEdge);
+                g.drawRoundedRectangle (tile.reduced (0.5f), 8.0f, 1.0f);
+            }
+            g.setColour (colours::label);
+            g.setFont (font (type::tag));
+            auto& group = voices[(size_t) sid * 3].group;
+            g.drawText (group.isNotEmpty() ? group : "SID " + juce::String (sid + 1), tile.removeFromTop (18).withTrimmedTop (4),
+                        juce::Justification::centred, true);
+            auto cells = tile.reduced (4.0f).withTrimmedTop (1.0f);
+            float cw = (cells.getWidth() - 2 * 3.0f) / 3;
+            for (int k = 0; k < 3; ++k)
+            {
+                auto& v = voices[(size_t) (sid * 3 + k)];
+                auto cell = cells.removeFromLeft (cw);
+                cells.removeFromLeft (3.0f);
+                g.setColour (v.on ? on : field);
+                g.fillRoundedRectangle (cell, 5.0f);
+                if (v.on)
+                {
+                    g.setColour (onText);
+                    g.setFont (font (type::tag, true));
+                    g.drawText (v.note, cell, juce::Justification::centred, false);
+                }
+            }
+        }
+        return;
+    }
     int w = (r.getWidth() - gap * (n - 1)) / n;
     for (size_t i = 0; i < voices.size(); ++i)
     {

@@ -74,6 +74,13 @@ public:
 
     void gate (int sidIndex, int voice, bool on);
     void barrier();
+    /// One write per batch phase instead of one per SID: the span from the lowest to the highest
+    /// changed address, the registers in between as last sent (the C64U takes a DMA write for
+    /// about the same time whatever its size). Only when the SIDs sit next to each other, $20
+    /// apart with no gap; false (and off) otherwise. Strict order still holds: a gate that waits
+    /// for its rates goes in a second write.
+    bool setMergeSpan (bool on);
+    bool mergeSpan() const { return merge; }
     int flush();   // throws on transport failure (after marking everything for resync)
     void idle();   // lets the transport keep its connection alive; throws like flush()
 
@@ -97,6 +104,7 @@ private:
 
     double interval;
     bool strictOrder;
+    bool merge = false;
     std::mutex io;               // serialises sends; always taken before `lock`
     std::vector<Batch> queue;
     std::thread thread;

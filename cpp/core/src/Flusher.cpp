@@ -1,5 +1,6 @@
 #include "msid/Flusher.h"
 
+#include <algorithm>
 #include <chrono>
 
 namespace msid {
@@ -43,8 +44,68 @@ void Flusher::barrier()
     wake();
 }
 
+bool Flusher::setMergeSpan (bool on)
+{
+    std::lock_guard g (lock);
+    merge = false;
+    if (! on || states.empty())
+        return ! on;
+    std::vector<int> bases;
+    for (auto& st : states)
+        bases.push_back (st.base);
+    std::sort (bases.begin(), bases.end());
+    for (size_t i = 1; i < bases.size(); ++i)
+        if (bases[i] != bases[i - 1] + 0x20)
+            return false;
+    merge = true;
+    return true;
+}
+
 void Flusher::commitLocked()
 {
+    if (merge)
+    {
+        // the span's image as last sent, then each SID's writes laid over it in two phases
+        int lo = 0xFFFF, hi = 0;
+        for (auto& st : states)
+        {
+            lo = std::min (lo, (int) st.base);
+            hi = std::max (hi, (int) st.base + 0x20);
+        }
+        std::vector<uint8_t> image ((size_t) (hi - lo), 0);
+        for (auto& st : states)
+            std::copy (st.committed.begin(), st.committed.end(), image.begin() + (st.base - lo));
+        int from[2] = { 0xFFFF, 0xFFFF }, to[2] = { -1, -1 };
+        std::vector<Write> second;
+        for (auto& st : states)
+        {
+            size_t first = 0;
+            auto w = st.snapshot (strictOrder, &first);
+            for (size_t i = 0; i < w.size(); ++i)
+            {
+                int ph = i < first ? 0 : 1;
+                int a = w[i].address - lo, b = a + (int) w[i].data.size();
+                from[ph] = std::min (from[ph], a);
+                to[ph] = std::max (to[ph], b);
+                if (ph == 0)
+                    std::copy (w[i].data.begin(), w[i].data.end(), image.begin() + a);
+                else
+                    second.push_back (w[i]);
+            }
+        }
+        Batch batch;
+        if (to[0] >= 0)
+            batch.push_back ({ (uint16_t) (lo + from[0]), std::vector<uint8_t> (image.begin() + from[0], image.begin() + to[0]) });
+        if (to[1] >= 0)
+        {
+            for (auto& w : second)
+                std::copy (w.data.begin(), w.data.end(), image.begin() + (w.address - lo));
+            batch.push_back ({ (uint16_t) (lo + from[1]), std::vector<uint8_t> (image.begin() + from[1], image.begin() + to[1]) });
+        }
+        if (! batch.empty())
+            queue.push_back (std::move (batch));
+        return;
+    }
     Batch batch;
     for (auto& st : states)
     {
