@@ -204,6 +204,7 @@ class VoiceStrip : public juce::Component
 {
 public:
     void setVoices (std::vector<Voice> v);
+    const std::vector<Voice>& shown() const { return voices; }
     void paint (juce::Graphics&) override;
 private:
     std::vector<Voice> voices;

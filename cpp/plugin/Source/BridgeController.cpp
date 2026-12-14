@@ -584,6 +584,9 @@ bool BridgeController::connect()
     // effects, would queue them up)
     if (dma && flusher->states.size() > 2)
         flusher->setMergeSpan (true);
+    // no thumps from the volume / filter mode register: a 6581's step there is loud, and many
+    // SIDs stepping together clip (preset changes, Silence, connecting, effects changes)
+    flusher->setSoftModeVol (true);
 
     EngineConfig cfg;
     juce::String profileError;
@@ -619,6 +622,20 @@ bool BridgeController::connect()
     engine = std::make_unique<Engine> (*flusher, cfg, presets());
     lastFx = effectsFrom (params.fx);
     engine->setEffects (lastFx);   // used with 8 SIDs or more in poly layout
+    for (size_t i = 0; i < keptPresets.size() && i < engine->parts.size(); ++i)
+    {
+        auto& part = engine->parts[i];
+        const auto& a = keptPresets[i].patch;
+        const auto& b = part.patch;
+        bool same = a.waveform == b.waveform && a.pulseWidth == b.pulseWidth && a.attack == b.attack && a.decay == b.decay
+                 && a.sustain == b.sustain && a.release == b.release && a.filterMode == b.filterMode && a.cutoff == b.cutoff
+                 && a.resonance == b.resonance && a.volume == b.volume;
+        if (keptPresets[i].index >= 0 && same)   // the same sound: still that preset
+        {
+            part.patch.name = a.name;
+            part.presetIndex = keptPresets[i].index;
+        }
+    }
     for (int i = 0; i < kNumParams; ++i)
         lastParam[(size_t) i] = seenParam[(size_t) i] = cfg.patch.get ((Param) i);
     for (auto& e : echoes)
@@ -913,7 +930,12 @@ void BridgeController::disconnect()
         directEncoderEvents.clear();
     }
     if (engine)
+    {
+        keptPresets.clear();
+        for (auto& part : engine->parts)
+            keptPresets.push_back ({ part.patch, part.presetIndex });
         engine->panic();
+    }
     if (flusher)
         flusher->stop (true);
     engine.reset();

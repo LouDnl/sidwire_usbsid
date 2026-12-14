@@ -299,6 +299,10 @@ private:
     double lastAudioTry = 0, audioRetryS = 1.0;   // backs off to 8 s while the C64U will not stream
     std::unique_ptr<msid::Flusher> flusher;
     std::unique_ptr<msid::Engine> engine;
+    // the preset each part last chose: a reconnect (Voices, layout, a new host) builds a new
+    // engine from the parameters, which have the sound but not which preset it came from
+    struct KeptPreset { msid::Patch patch; int index = -1; };
+    std::vector<KeptPreset> keptPresets;
     // per slot: kNumParams ints, then waveform, filter mode, voice mode
     std::array<int, msid::kNumParams + 3> lastParam {};   // engine value last seen
     std::array<int, msid::kNumParams + 3> seenParam {};   // parameter value last seen

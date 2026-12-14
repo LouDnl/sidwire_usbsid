@@ -342,3 +342,25 @@ TEST_CASE ("unison voice mode: many SIDs play quieter, so they don't clip togeth
     two.e->initChip();
     CHECK (two.sid (1).getVolume() == 15);
 }
+
+TEST_CASE ("effects: unison voices play a little quieter, so chords of them don't clip", "[effects]")
+{
+    Rig r (10);
+    Effects f;
+    f.echoRepeats = 1;
+    r.e->setEffects (f);
+    int echoVol = r.sid (9).getVolume();      // the echo's SID, at the end
+    CHECK (r.sid (0).getVolume() == 15);
+    f.unisonVoices = 3;
+    r.e->setEffects (f);
+    for (int s = 0; s < 9; ++s)
+        CHECK (r.sid (s).getVolume() == 9);   // 15 / sqrt 3 = 8.7
+    CHECK (r.sid (9).getVolume() == echoVol); // an echo plays one voice a note: as it was
+    f.unisonVoices = 2;
+    r.e->setEffects (f);
+    CHECK (r.sid (0).getVolume() == 11);      // 15 / sqrt 2 = 10.6
+    f.unisonVoices = 1;
+    f.filterEnv = true;                       // a SID per note, one voice: full volume
+    r.e->setEffects (f);
+    CHECK (r.sid (0).getVolume() == 15);
+}

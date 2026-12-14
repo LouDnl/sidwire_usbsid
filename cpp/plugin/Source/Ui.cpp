@@ -499,7 +499,7 @@ void VoiceStrip::setVoices (std::vector<Voice> v)
 {
     bool same = v.size() == voices.size();
     for (size_t i = 0; same && i < v.size(); ++i)
-        same = v[i].where == voices[i].where && v[i].note == voices[i].note && v[i].on == voices[i].on;
+        same = v[i].where == voices[i].where && v[i].note == voices[i].note && v[i].on == voices[i].on && v[i].group == voices[i].group;
     if (! same)
     {
         voices = std::move (v);

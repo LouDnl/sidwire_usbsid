@@ -966,6 +966,10 @@ int Engine::volumeFor (const Part& part) const
     double level = part.level;
     if (vmode == "unison" && part.sids.size() > 2)
         level *= kUnisonSids / (double) part.sids.size();
+    // the unison effect: n voices per note on its SID; detuned, they add up about as sqrt(n) in
+    // loudness but start in phase, so a chord of them clipped the mix (3 voices: 15 -> 9)
+    if (part.role == Part::Role::layer && sidPerNote() && fx.unisonVoices > 1)
+        level *= 1.0 / std::sqrt ((double) fx.unisonVoices);
     int vol = level >= 1.0 ? part.patch.volume : (int) pyRound (part.patch.volume * std::max (0.0, level));
     if (velMode != "volume")
         return vol;

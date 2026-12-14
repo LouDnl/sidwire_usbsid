@@ -1945,6 +1945,38 @@ TEST_CASE ("Effects: a change of layers and the note after it in one block: the 
     }
 }
 
+TEST_CASE ("voice tiles: a new heading alone repaints them", "[plugin]")
+{
+    ui::VoiceStrip strip;
+    strip.setVoices ({ { "SID 1 \xc2\xb7 1", "C4", true, "Echo 1" } });
+    strip.setVoices ({ { "SID 1 \xc2\xb7 1", "C4", true, {} } });   // echo off: the same note, no heading
+    REQUIRE (strip.shown().size() == 1);
+    CHECK (strip.shown()[0].group.isEmpty());
+}
+
+TEST_CASE ("a reconnect (Voices) keeps the preset that was chosen", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake);
+    proc.setCurrentProgram (3);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().presetName == "Soft Pad"; }));
+    auto s = proc.bridge().getSettings();
+    s.voices = "24";
+    proc.bridge().setSettings (s);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().sidAddresses.contains ("$D4E0"); }, 5000));
+    pump (200);
+    CHECK (proc.bridge().status().presetName == "Soft Pad");
+    // a knob turned after the preset keeps its name, as it does without a reconnect
+    setParam (proc, "cutoff", 300);
+    pump (200);
+    s.voices = "mapped";
+    proc.bridge().setSettings (s);
+    REQUIRE (waitFor ([&] { return ! proc.bridge().status().sidAddresses.contains ("$D4E0"); }, 5000));
+    pump (200);
+    CHECK (proc.bridge().status().presetName == "Soft Pad");
+}
+
 TEST_CASE ("Effects: no panel with the C64U's own two SIDs", "[plugin]")
 {
     FakeC64U fake;
@@ -2258,6 +2290,130 @@ TEST_CASE ("hardware: unison voice mode with many SIDs", "[.hardware]")
             w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
         }
     }
+}
+
+// Connect at 30 voices, switch to As mapped and back, quit: with the C64U's stream recorded from
+// outside (listen.py), as the plugin can't hear its own connect. Prints when each step happened.
+//   .venv/bin/python listen.py --seconds 14 --out x.wav & sidbridge-tests "hardware: Voices switch*"
+TEST_CASE ("hardware: Voices switch, for an outside recording", "[.hardware]")
+{
+    auto hwHost = juce::SystemStats::getEnvironmentVariable ("MSID_HW_HOST", {});
+    REQUIRE (hwHost.isNotEmpty());
+    auto t0 = juce::Time::getMillisecondCounterHiRes();
+    auto stamp = [&] (const char* what) { std::printf ("%7.2f s  %s\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, what); };
+    {
+        SidBridgeProcessor proc;
+        BridgeSettings s;
+        s.host = hwHost;
+        s.voices = "30";
+        stamp ("connect at 30 voices");
+        proc.bridge().setSettings (s);
+        REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+        stamp ("connected");
+        pump (2500);
+        s.voices = "mapped";
+        stamp ("switch to As mapped");
+        proc.bridge().setSettings (s);
+        pump (2500);
+        s.voices = "30";
+        stamp ("switch to 30 voices");
+        proc.bridge().setSettings (s);
+        REQUIRE (waitFor ([&] { return proc.bridge().status().sidAddresses.contains ("$D560"); }, 8000));
+        pump (2500);
+        stamp ("quit");
+    }
+    stamp ("gone");
+}
+
+// With 30 voices a change of the filter mode / volume register ($18) on every SID at once added up
+// to a full-scale thump: preset changes (LP -> HP -> off), effects changes, Silence and the first
+// note after it. One SID's step peaks at about 0.28 on the C64U stream; none of these may go past
+// about that, and a note after Silence must sound like the one before it.
+TEST_CASE ("hardware: no thumps at 30 voices", "[.hardware]")
+{
+    auto hwHost = juce::SystemStats::getEnvironmentVariable ("MSID_HW_HOST", {});
+    REQUIRE (hwHost.isNotEmpty());
+    SidBridgeProcessor proc;
+    const double rate = 48000.0;
+    const int block = 256;
+    proc.prepareToPlay (rate, block);
+    BridgeSettings s;
+    s.host = hwHost;
+    s.hearC64 = true;
+    s.voices = "30";
+    proc.bridge().setSettings (s);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsAvailable; }, 4000));
+    auto t0 = std::chrono::steady_clock::now();
+    long long b = 0;
+    std::vector<float> out;
+    auto run = [&] (double seconds, std::vector<juce::MidiMessage> midi = {}) {
+        size_t start = out.size();
+        int n = (int) (seconds * rate / block);
+        for (int i = 0; i < n; ++i, ++b)
+        {
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer mb;
+            if (i == 0)
+                for (auto& m : midi)
+                    mb.addEvent (m, 0);
+            proc.processBlock (buf, mb);
+            for (int k = 0; k < block; ++k)
+                out.push_back (std::max (std::abs (buf.getSample (0, k)), std::abs (buf.getSample (1, k))));
+            std::this_thread::sleep_until (t0 + std::chrono::microseconds ((long long) ((double) (b + 1) * block * 1e6 / rate)));
+            if (i % 8 == 0)
+                pump (1);
+        }
+        return start;
+    };
+    auto peak = [&] (size_t from) { return *std::max_element (out.begin() + (long) from, out.end()); };
+    run (2.5);   // the stream starts, the SIDs come up
+    struct Event { std::string what; float peak; bool idle; };
+    std::vector<Event> events;
+    auto idleEvent = [&] (const std::string& what, std::function<void()> act) {
+        act();
+        events.push_back ({ what, peak (run (0.8)), true });
+    };
+    for (int program : { 5, 6, 7, 0 })   // Pluck (LP), Noise Drum (HP), Organ (no filter), Square Lead (LP)
+        idleEvent ("preset " + std::to_string (program), [&] { proc.setCurrentProgram (program); });
+    idleEvent ("echo 3", [&] { setParam (proc, "fx_echo_repeats", 3); });
+    idleEvent ("echo off, unison 3", [&] { setParam (proc, "fx_echo_repeats", 0); setParam (proc, "fx_unison_voices", 3); });
+    auto a = run (0.6, { juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) });
+    float before = peak (a);
+    run (2.0, { juce::MidiMessage::noteOff (1, 60) });
+    events.push_back ({ "a note", before, false });
+    idleEvent ("Silence", [&] { proc.bridge().panic(); });
+    auto c = run (0.6, { juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) });
+    float after = peak (c);
+    run (1.0, { juce::MidiMessage::noteOff (1, 60) });
+    events.push_back ({ "the note after Silence", after, false });
+    // under a held chord (3 SIDs sounding, unison): those SIDs take the new mode one at a time
+    proc.setCurrentProgram (0);
+    run (0.8);
+    auto h = run (0.8, { juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100),
+                         juce::MidiMessage::noteOn (1, 55, (juce::uint8) 100) });
+    float chord = peak (h);
+    proc.setCurrentProgram (7);   // Organ: no filter
+    float changed = peak (run (0.8));
+    run (1.0, { juce::MidiMessage::noteOff (1, 48), juce::MidiMessage::noteOff (1, 52), juce::MidiMessage::noteOff (1, 55) });
+    auto o = run (0.8, { juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100),
+                         juce::MidiMessage::noteOn (1, 55, (juce::uint8) 100) });
+    float organ = peak (o);   // the chord in the new sound, played afresh
+    run (1.0, { juce::MidiMessage::noteOff (1, 48), juce::MidiMessage::noteOff (1, 52), juce::MidiMessage::noteOff (1, 55) });
+    events.push_back ({ "a held chord", chord, false });
+    events.push_back ({ "a preset under it", changed, false });
+    events.push_back ({ "that preset's chord", organ, false });
+    for (auto& e : events)
+        std::printf ("  %-24s peak %.3f\n", e.what.c_str(), e.peak);
+    for (auto& e : events)
+        if (e.idle)
+        {
+            INFO (e.what);
+            CHECK (e.peak < 0.35f);
+        }
+    CHECK (after < before * 1.5f + 0.05f);
+    CHECK (after > before * 0.5f);
+    CHECK (changed < std::max (chord, organ) + 0.3f);
 }
 
 TEST_CASE ("Setup snapshot: More settings closed and open", "[.snapshot]")
