@@ -45,6 +45,8 @@ struct BridgeSettings
     juce::String video = "PAL";          // PAL | NTSC
     juce::String transport = "dma";      // dma (Ultimate DMA Service, TCP 64; falls back to HTTP) | http | usbsid | midi
     juce::String midiOutPort;            // transport midi: MIDI output port name of a USBSID-Pico ("" = none chosen)
+    juce::String arpBy = "sidwire";      // transport midi: who arpeggiates, sidwire | board (the board's own arp, SIDwire sends the clock)
+    juce::String bendBy = "sidwire";     // transport midi: who applies pitch bend, sidwire | board (raw bend, board's own range)
     juce::String notePort;               // direct MIDI input for notes ("" = host MIDI)
     juce::String encoderPort;            // direct MIDI input for knobs / buttons ("" = the profile's controls port, if present)
     juce::String profile = "generic";    // controller profile id (Profiles)
@@ -223,6 +225,11 @@ private:
     void drainEvents();
     void syncParams();
     void syncEffects();
+    /// Transport midi: board-side arp and bend follow the settings and the voice mode parameter.
+    void syncMidiOut();
+    void startClock (juce::MidiOutput* out);
+    void stopClock();
+    void clockLoop (juce::MidiOutput* out);
     void route (const msid::MidiEvent& e, msid::Port port);
     bool learnFeed (const msid::MidiEvent& e, msid::Port port);
     void learnTick (double now);
@@ -303,6 +310,14 @@ private:
     std::unique_ptr<msid::MidiOutEncoder> midiEnc;   // declared after midiOut: closes first
     bool midiMode = false;
     juce::String midiPortName, midiCcNote;
+    std::mutex midiSendMutex;                  // the encoder sink and the clock thread share the port
+    std::atomic<bool> midiOptsDirty { false };  // arpBy / bendBy changed at run time
+    bool midiArpCfg = false;                   // bridge thread: settings say arpBy board
+    int midiArpState = -1;                     // bridge thread: -1 unknown, 0 board arp off, 1 board arp on
+    std::string lastBoardArpKey;
+    std::thread clockThread;                   // MIDI clock while the board arpeggiates
+    std::atomic<bool> clockStop { false };
+    std::atomic<double> clockBpm { 120.0 };
     AudioStreamReceiver audio;
     juce::String audioError;
     juce::String sidsInfo, sidAddresses;  // BridgeStatus::sids / sidAddresses

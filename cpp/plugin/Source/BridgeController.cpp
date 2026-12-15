@@ -4,6 +4,9 @@
 
 #include "msid/UsbSidTransport.h"
 
+#include <chrono>
+#include <cmath>
+
 
 using namespace msid;
 
@@ -23,6 +26,8 @@ juce::ValueTree BridgeSettings::toValueTree() const
     t.setProperty ("transport", transport, nullptr);
     t.setProperty ("notePort", notePort, nullptr);
     t.setProperty ("midiOutPort", midiOutPort, nullptr);
+    t.setProperty ("arpBy", arpBy, nullptr);
+    t.setProperty ("bendBy", bendBy, nullptr);
     t.setProperty ("encoderPort", encoderPort, nullptr);
     t.setProperty ("enabled", enabled, nullptr);
     t.setProperty ("hearC64", hearC64, nullptr);
@@ -53,6 +58,8 @@ BridgeSettings BridgeSettings::fromValueTree (const juce::ValueTree& t)
     s.transport = t.getProperty ("transport", s.transport);
     s.notePort = t.getProperty ("notePort", s.notePort);
     s.midiOutPort = t.getProperty ("midiOutPort", s.midiOutPort);
+    s.arpBy = t.getProperty ("arpBy", s.arpBy);
+    s.bendBy = t.getProperty ("bendBy", s.bendBy);
     s.encoderPort = t.getProperty ("encoderPort", s.encoderPort);
     s.enabled = t.getProperty ("enabled", s.enabled);
     s.hearC64 = t.getProperty ("hearC64", s.hearC64);
@@ -70,7 +77,7 @@ bool BridgeSettings::operator== (const BridgeSettings& o) const
 {
     return host == o.host && usbSerials == o.usbSerials && password == o.password && layout == o.layout && mode == o.mode
         && bases == o.bases && voices == o.voices && video == o.video && transport == o.transport && notePort == o.notePort
-        && midiOutPort == o.midiOutPort
+        && midiOutPort == o.midiOutPort && arpBy == o.arpBy && bendBy == o.bendBy
         && encoderPort == o.encoderPort && enabled == o.enabled && hearC64 == o.hearC64
         && profile == o.profile && presetsFile == o.presetsFile && knobsTarget == o.knobsTarget;
 }
@@ -337,16 +344,27 @@ void BridgeController::saveProfile (Profile p, const juce::String& message)
 
 void BridgeController::setSettings (const BridgeSettings& s)
 {
-    bool presetsChanged;
+    bool presetsChanged, liveOnly;
     {
         std::lock_guard g (settingsMutex);
         if (s == settings)
             return;
         presetsChanged = s.presetsFile != settings.presetsFile;
+        // arpBy / bendBy alone: applied to the open port, no reconnect
+        auto a = s, b = settings;
+        a.arpBy = b.arpBy = juce::String ("sidwire");
+        a.bendBy = b.bendBy = juce::String ("sidwire");
+        liveOnly = a == b;
         settings = s;
     }
     if (presetsChanged)
         loadPresetsFile (s.presetsFile);
+    if (liveOnly)
+    {
+        midiOptsDirty = true;
+        notify();
+        return;
+    }
     reconnectRequested = true;
     notify();
 }
@@ -646,7 +664,10 @@ bool BridgeController::openMidiOut (const juce::String& port, juce::String& prob
     midiCcNote = map ? "CC map: read from board" : "CC map: defaults (board did not answer)";
     midiOut = std::move (job->out);
     auto* o = midiOut.get();
-    midiEnc = std::make_unique<MidiOutEncoder> ([o] (const std::vector<uint8_t>& b) { sendMidiBytes (*o, b); },
+    midiEnc = std::make_unique<MidiOutEncoder> ([this, o] (const std::vector<uint8_t>& b) {
+                                                   std::lock_guard g (midiSendMutex);
+                                                   sendMidiBytes (*o, b);
+                                               },
                                                map.value_or (CcMap::defaults()));
     return true;
 }
@@ -832,7 +853,14 @@ bool BridgeController::connect()
     currentVelocity (cfg.velocity, cfg.velocityAmount);
     engine = std::make_unique<Engine> (*flusher, cfg, presets());
     if (midiMode && midiEnc)
+    {
         midiEnc->attach (*engine);   // before initChip: it sends the first patch CCs
+        midiArpCfg = s.arpBy == "board";
+        midiArpState = -1;
+        lastBoardArpKey.clear();
+        midiEnc->setBendByBoard (s.bendBy == "board");
+        syncMidiOut();   // board arp on or off, once
+    }
     lastFx = effectsFrom (params.fx);
     engine->setEffects (lastFx);   // used with 8 SIDs or more in poly layout
     for (size_t i = 0; i < keptPresets.size() && i < engine->parts.size(); ++i)
@@ -1153,8 +1181,17 @@ void BridgeController::disconnect()
         flusher->stop (true);
     engine.reset();
     flusher.reset();
+    stopClock();   // sends Stop; before the port closes
     if (midiEnc)
+    {
+        if (midiArpState == 1)
+        {
+            midiEnc->setArp (false, {}, {}, 1);
+            midiEnc->setArpByBoard (false);
+        }
         midiEnc->allNotesOff();
+    }
+    midiArpState = -1;
     midiEnc.reset();
     midiOut.reset();   // closes the port
     midiMode = false;
@@ -1364,7 +1401,9 @@ void BridgeController::syncParams()
                 patchAll ([] (PatchUpdate& u, const std::string& v) { u.waveform = v; }));
     syncChoice ((size_t) kNumParams + 1, params.filterMode, filterModeNames(), part0.patch.filterMode,
                 patchAll ([] (PatchUpdate& u, const std::string& v) { u.filterMode = v; }));
-    syncChoice ((size_t) kNumParams + 2, params.voiceMode, voiceModeNames(), engine->voiceMode(),
+    // board arp: the engine plays poly while the parameter says arp, and must not write that back
+    const std::string shownVoice = midiArpState == 1 && engine->voiceMode() == "poly" ? std::string ("arp") : engine->voiceMode();
+    syncChoice ((size_t) kNumParams + 2, params.voiceMode, voiceModeNames(), shownVoice,
                 [this] (const std::string& v) { engine->setVoiceMode (v); });
 
     // arpeggiator settings: host/GUI -> engine; tempo from the host when it has one
@@ -1390,6 +1429,109 @@ void BridgeController::syncParams()
     if (std::abs (tempo - engine->bpm()) > 1e-6)
         engine->setBpm (tempo);
     tempoNow = engine->bpm();
+    syncMidiOut();
+}
+
+void BridgeController::syncMidiOut()
+{
+    if (! midiMode || ! midiEnc || ! engine)
+        return;
+    if (midiOptsDirty.exchange (false))
+    {
+        const auto s = getSettings();
+        midiArpCfg = s.arpBy == "board";
+        midiEnc->setBendByBoard (s.bendBy == "board");
+    }
+    std::string voice = "poly", rate = "1/16", pattern = "up";
+    int octaves = 1;
+    auto index = [] (juce::RangedAudioParameter* p) { return (size_t) std::lround (p->convertFrom0to1 (p->getValue())); };
+    if (params.voiceMode && index (params.voiceMode) < voiceModeNames().size())
+        voice = voiceModeNames()[index (params.voiceMode)];
+    if (params.arpRate && index (params.arpRate) < arpRateNames().size())
+        rate = arpRateNames()[index (params.arpRate)];
+    if (params.arpPattern && index (params.arpPattern) < arpPatternNames().size())
+        pattern = arpPatternNames()[index (params.arpPattern)];
+    if (params.arpOctaves)
+        octaves = (int) index (params.arpOctaves);
+
+    clockBpm = engine->bpm();
+    const int want = midiArpCfg && voice == "arp" ? 1 : 0;
+    if (want != midiArpState)
+    {
+        const int was = midiArpState;
+        midiArpState = want;
+        if (want == 1)
+        {
+            engine->setVoiceMode ("poly");   // the board arpeggiates
+            midiEnc->setArpByBoard (true);
+            midiEnc->setArpChannel (engine->parts.empty() || engine->parts[0].channel < 1 ? 1 : engine->parts[0].channel);
+            lastBoardArpKey.clear();
+        }
+        else
+        {
+            stopClock();
+            midiEnc->setArp (false, {}, {}, 1);
+            midiEnc->setArpByBoard (false);
+            if (was == 1)
+                engine->setVoiceMode (voice);   // SIDwire's own arp, when the parameter says arp
+        }
+    }
+    if (midiArpState != 1)
+        return;
+    const auto key = rate + "|" + pattern + "|" + std::to_string (octaves);
+    if (key != lastBoardArpKey)
+    {
+        lastBoardArpKey = key;
+        midiEnc->setArp (true, rate, pattern, octaves);
+    }
+    if (! clockThread.joinable())
+        startClock (midiOut.get());
+}
+
+void BridgeController::startClock (juce::MidiOutput* out)
+{
+    stopClock();
+    if (out == nullptr)
+        return;
+    clockStop = false;
+    clockThread = std::thread ([this, out] { clockLoop (out); });
+}
+
+void BridgeController::stopClock()
+{
+    if (! clockThread.joinable())
+        return;
+    clockStop = true;
+    clockThread.join();
+}
+
+/// Own thread: 24 pulses per quarter on an absolute schedule. Reads clockBpm (atomic) only.
+void BridgeController::clockLoop (juce::MidiOutput* out)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    auto seconds = [&t0] { return std::chrono::duration<double> (Clock::now() - t0).count(); };
+    auto sendByte = [this, out] (uint8_t b) {
+        std::lock_guard g (midiSendMutex);
+        out->sendMessageNow (juce::MidiMessage ((int) b));   // one byte realtime message
+    };
+    MidiClockGen gen;
+    gen.setBpm (clockBpm.load());
+    sendByte (gen.start (seconds()));
+    auto next = Clock::now();
+    while (! clockStop.load())
+    {
+        const double bpm = clockBpm.load();
+        if (std::abs (bpm - gen.bpm()) > 1e-6)
+            gen.setBpm (bpm);
+        for (int n = gen.due (seconds()); n > 0; --n)
+            sendByte (MidiClockGen::kPulse);
+        next += std::chrono::milliseconds (1);
+        if (next < Clock::now() - std::chrono::milliseconds (100))
+            next = Clock::now();   // far behind (suspend): do not replay the schedule
+        std::this_thread::sleep_until (next);
+    }
+    sendByte (gen.stop());
 }
 
 void BridgeController::syncEffects()
