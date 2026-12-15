@@ -1735,7 +1735,7 @@ TEST_CASE ("Voices 24: the C64U plays 8 UltiSIDs while connected, and is put bac
         s.enabled = false;
         proc.bridge().setSettings (s);
         CHECK (waitFor ([&] { return asShipped (fake); }));
-        CHECK (sidrestore::load (keyOf (fake)).empty());
+        CHECK (waitFor ([&] { return sidrestore::load (keyOf (fake)).empty(); }));   // cleared after the C64U took the put-back
     }
     {
         SidBridgeProcessor proc;   // and on quit
