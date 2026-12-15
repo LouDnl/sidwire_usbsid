@@ -109,7 +109,9 @@ flush   -> USBSID_Manager::FlushAll()
 | `.gitea/workflows/app.yml` | Gitea | same, without macOS arm64 |
 | `.github/workflows/windows.yml` | GitHub | on a `v*` tag: driver DLLs with MSYS2, installer with MSVC |
 
-A stage starts only when every platform of its previous stage passed. Gitea ignores
+Each platform runs its own chain: a stage starts when the same platform passed the stage before,
+so a platform without a runner holds back only itself. The `release` job still needs every app job.
+Gitea ignores
 `.github/workflows/` while `.gitea/workflows/` exists: installer workflow runs on GitHub only.
 Installer workflow (`Windows`) is disabled in the GitHub fork, a `v*` tag builds no installer there
 (`gh workflow enable windows.yml` turns it on again).
