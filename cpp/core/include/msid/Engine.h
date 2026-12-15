@@ -267,6 +267,13 @@ public:
     std::recursive_mutex& mutex() { return engineMutex; }
     std::function<void (const std::string&)> log;
 
+    /// Optional observers, empty by default (no effect on register output). Called with the
+    /// engine mutex held: keep them short, no calls back into the engine.
+    std::function<void (int sid, int voice, int note, int velocity, bool on)> onNote;
+    std::function<void (int sid, double semitones)> onBend;   // once per SID of the part
+    std::function<void (int sid, const Patch&)> onPatch;      // once per SID, patch after the edit
+    std::function<void()> onPanic;
+
 private:
     long long tick() { return ++clock; }
     void unmute (Part& part);
