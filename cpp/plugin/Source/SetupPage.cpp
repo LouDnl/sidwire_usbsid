@@ -802,11 +802,8 @@ void SetupPage::resized()
             place (c, basesLabel, bases);
             place (c, voicesLabel, voices, 30);
         }
-        auto halves = c.removeFromTop (50);
-        auto left = halves.removeFromLeft (halves.getWidth() / 2 - 4);
-        halves.removeFromLeft (8);
-        place (left, viaLabel, via, 30);
-        place (halves, videoLabel, video, 30);
+        place (c, viaLabel, via, 30);
+        place (c, videoLabel, video, 30);
     }
 
     // 2
