@@ -1366,6 +1366,8 @@ void Engine::service()
 void Engine::noteOn (int note, int velocity, Part& part)
 {
     std::lock_guard g (engineMutex);
+    if (onRawNote)
+        onRawNote (std::max (part.channel - 1, 0), note, velocity, true);
     // volume: only a note that starts from silence sets it, or a louder note of the same chord
     // (within kVelocityChordS): one volume per SID, so changing it under held notes jumps
     // their level, and each change thumps on a 6581
@@ -1449,6 +1451,8 @@ void Engine::noteOn (int note, int velocity, Part& part)
 void Engine::noteOff (int note, Part& part)
 {
     std::lock_guard g (engineMutex);
+    if (onRawNote)
+        onRawNote (std::max (part.channel - 1, 0), note, 0, false);
     if (part.pedal)
     {
         part.heldByPedal.insert (note);
@@ -1497,6 +1501,8 @@ void Engine::noteOff (int note, Part& part)
 void Engine::pitchBend (int pitch, Part& part)
 {
     std::lock_guard g (engineMutex);
+    if (onRawBend)
+        onRawBend (std::max (part.channel - 1, 0), pitch);
     part.bend = bendToSemitones (pitch, cfg.profile.bendRange);
     auto e = fl.edit();
     for (auto& s : part.slots)

@@ -296,3 +296,290 @@ TEST_CASE ("midiout: engine patch and bend hooks", "[midiout]")
     e.handle (MidiEvent::bend (0, 0));
     CHECK (bend == 0.0);
 }
+
+namespace {
+struct Rig
+{
+    DryRunTransport t;
+    std::unique_ptr<Flusher> fl;
+    std::unique_ptr<Engine> e;
+    Rig()
+    {
+        std::vector<SidState> states;
+        states.emplace_back ((uint16_t) 0xD400);
+        states.emplace_back ((uint16_t) 0xD420);
+        fl = std::make_unique<Flusher> (t, std::move (states));
+        e = std::make_unique<Engine> (*fl, EngineConfig {});
+        e->initChip();
+        capture.clear();
+    }
+};
+}
+
+TEST_CASE ("midiout: raw bend bytes and cache", "[midiout]")
+{
+    capture.clear();
+    MidiOutEncoder enc (grab());
+    enc.setSidCount (2);
+    enc.rawBend (0, 100);   // off: silent
+    CHECK (capture.empty());
+    enc.setBendByBoard (true);
+    enc.rawBend (0, 0);
+    REQUIRE (capture.size() == 2);   // every SID channel
+    CHECK (capture[0] == Bytes { 0xE0, 0x00, 0x40 });
+    CHECK (capture[1] == Bytes { 0xE1, 0x00, 0x40 });
+    capture.clear();
+    enc.rawBend (0, 0);
+    CHECK (capture.empty());   // change only
+    enc.rawBend (3, -8192);
+    REQUIRE (capture.size() == 2);
+    CHECK (capture[0] == Bytes { 0xE0, 0x00, 0x00 });
+    capture.clear();
+    enc.rawBend (0, 8191);
+    CHECK (capture[0] == Bytes { 0xE0, 0x7F, 0x7F });
+    enc.rawBend (0, 1000000);   // clamped, cached
+    CHECK (capture.size() == 2);
+    enc.allNotesOff();   // forgets bend state
+    capture.clear();
+    enc.rawBend (0, 8191);
+    CHECK (capture.size() == 2);
+}
+
+TEST_CASE ("midiout: raw bend on arp channel", "[midiout]")
+{
+    capture.clear();
+    MidiOutEncoder enc (grab());
+    enc.setSidCount (3);
+    enc.setBendByBoard (true);
+    enc.setArpByBoard (true);
+    capture.clear();
+    enc.rawBend (4, 512);
+    REQUIRE (capture.size() == 1);
+    CHECK (capture[0] == Bytes { 0xE4, 0x00, 0x44 });
+}
+
+TEST_CASE ("midiout: bendByBoard ignores semitone bend", "[midiout]")
+{
+    Rig r;
+    MidiOutEncoder enc (grab());
+    enc.attach (*r.e);
+    enc.setBendByBoard (true);
+    r.e->handle (MidiEvent::bend (0, 2048));
+    REQUIRE (! capture.empty());
+    for (auto& b : capture)
+        CHECK (b.size() == 3);
+    CHECK ((capture[0][0] & 0xF0) == 0xE0);
+    CHECK (capture[0][1] == 0x00);
+    CHECK (capture[0][2] == 0x50);   // 0x2800
+    CHECK (capture.size() == 2);     // two SIDs in parts, one raw message each
+    enc.setBendByBoard (false);
+    capture.clear();
+    r.e->handle (MidiEvent::bend (0, 4096));
+    REQUIRE (! capture.empty());   // semitone path back
+}
+
+TEST_CASE ("midiout: raw notes on input channel, onNote ignored", "[midiout]")
+{
+    Rig r;
+    MidiOutEncoder enc (grab());
+    enc.attach (*r.e);
+    r.e->handle (MidiEvent::noteOn (0, 60, 100));
+    REQUIRE (! capture.empty());
+    CHECK (capture.back() == Bytes { 0x90, 60, 100 });   // normal path
+    enc.setArpByBoard (true);
+    REQUIRE (capture.back() == Bytes { 0xB0, 123, 0 });   // all notes off first
+    capture.clear();
+    r.e->handle (MidiEvent::noteOn (0, 64, 90));
+    REQUIRE (capture.size() == 1);
+    CHECK (capture[0] == Bytes { 0x90, 64, 90 });   // omni -> channel 1, no per-SID copy
+    r.e->handle (MidiEvent::noteOff (0, 64));
+    REQUIRE (capture.size() == 2);
+    CHECK (capture[1] == Bytes { 0x80, 64, 0 });
+
+    enc.rawNote (5, 70, 0, true);   // velocity clamped
+    CHECK (capture.back() == Bytes { 0x95, 70, 1 });
+}
+
+TEST_CASE ("midiout: arpByBoard switch sends all notes off, once", "[midiout]")
+{
+    capture.clear();
+    MidiOutEncoder enc (grab());
+    enc.setArpByBoard (false);
+    CHECK (capture.empty());
+    enc.setArpByBoard (true);
+    REQUIRE (capture.size() == 1);
+    CHECK (capture[0] == Bytes { 0xB0, 123, 0 });
+    enc.setArpByBoard (true);
+    CHECK (capture.size() == 1);
+    enc.setArpByBoard (false);
+    REQUIRE (capture.size() == 2);
+    CHECK (capture[1] == Bytes { 0xB0, 123, 0 });
+    capture.clear();
+    enc.rawNote (0, 60, 100, true);   // off again: silent
+    CHECK (capture.empty());
+}
+
+TEST_CASE ("midiout: arp CC values", "[midiout]")
+{
+    const std::pair<const char*, int> modes[] = { { "up", 10 }, { "down", 32 }, { "up-down", 53 }, { "random", 74 }, { "as played", 96 } };
+    const std::pair<const char*, int> rates[] = { { "1/4", 9 }, { "1/8", 28 }, { "1/8T", 46 }, { "1/16", 64 }, { "1/16T", 82 }, { "1/32", 100 } };
+    const int oct[] = { 21, 64, 106, 127 };
+    for (auto& [m, mv] : modes)
+    {
+        capture.clear();
+        MidiOutEncoder enc (grab());
+        enc.setArp (true, "1/8", m, 1);
+        REQUIRE (capture.size() == 4);
+        CHECK (capture[0] == Bytes { 0xB0, 113, (uint8_t) mv });
+    }
+    for (auto& [r, rv] : rates)
+    {
+        capture.clear();
+        MidiOutEncoder enc (grab());
+        enc.setArp (true, r, "up", 1);
+        CHECK (capture[1] == Bytes { 0xB0, 114, (uint8_t) rv });
+    }
+    for (int n = 1; n <= 4; ++n)
+    {
+        capture.clear();
+        MidiOutEncoder enc (grab());
+        enc.setArp (true, "1/8", "up", n);
+        CHECK (capture[2] == Bytes { 0xB0, 115, (uint8_t) oct[n - 1] });
+        CHECK (capture[3] == Bytes { 0xB0, 112, 127 });
+    }
+    capture.clear();
+    MidiOutEncoder enc (grab());
+    enc.setArp (true, "1/8", "up", 9);   // octaves clamp
+    CHECK (capture[2][2] == 127);
+}
+
+TEST_CASE ("midiout: arp enable and disable sequences", "[midiout]")
+{
+    capture.clear();
+    MidiOutEncoder enc (grab());
+    enc.setArpChannel (3);
+    enc.setArp (true, "1/16", "down", 2);
+    REQUIRE (capture.size() == 4);
+    CHECK (capture[0] == Bytes { 0xB2, 113, 32 });
+    CHECK (capture[1] == Bytes { 0xB2, 114, 64 });
+    CHECK (capture[2] == Bytes { 0xB2, 115, 64 });
+    CHECK (capture[3] == Bytes { 0xB2, 112, 127 });
+    capture.clear();
+    enc.setArp (true, "1/16", "down", 2);
+    CHECK (capture.empty());   // change only
+    enc.setArp (true, "1/32", "down", 2);
+    REQUIRE (capture.size() == 1);
+    CHECK (capture[0] == Bytes { 0xB2, 114, 100 });
+    capture.clear();
+    enc.setArp (false, "1/32", "down", 2);
+    REQUIRE (capture.size() == 2);
+    CHECK (capture[0] == Bytes { 0xB2, 112, 0 });
+    CHECK (capture[1] == Bytes { 0xB2, 123, 0 });
+    capture.clear();
+    enc.setArp (true, "1/32", "down", 2);   // re-enable resends ARPE only
+    REQUIRE (capture.size() == 1);
+    CHECK (capture[0] == Bytes { 0xB2, 112, 127 });
+}
+
+TEST_CASE ("midiout: arp skips unassigned CCs and follows remap", "[midiout]")
+{
+    auto m = CcMap::defaults();
+    m.cc[ccfn::ARPR] = kCcUnassigned;
+    m.cc[ccfn::ARPE] = 90;
+    capture.clear();
+    MidiOutEncoder enc (grab(), m);
+    enc.setArp (true, "1/8", "up", 1);
+    REQUIRE (capture.size() == 3);
+    CHECK (capture[0] == Bytes { 0xB0, 113, 10 });
+    CHECK (capture[1] == Bytes { 0xB0, 115, 21 });
+    CHECK (capture[2] == Bytes { 0xB0, 90, 127 });
+    capture.clear();
+    enc.setArp (true, "bogus", "bogus", 1);   // unknown names skipped
+    CHECK (capture.empty());
+}
+
+TEST_CASE ("midiout: raw hooks fire with input channel and stay silent when unset", "[midiout]")
+{
+    Rig r;
+    std::vector<std::array<int, 4>> notes;
+    std::vector<std::array<int, 2>> bends;
+    r.e->handle (MidiEvent::noteOn (0, 60, 100));   // unset: no effect, no crash
+    r.e->handle (MidiEvent::bend (0, 5));
+    r.e->onRawNote = [&] (int ch, int n, int v, bool on) { notes.push_back ({ ch, n, v, on ? 1 : 0 }); };
+    r.e->onRawBend = [&] (int ch, int v) { bends.push_back ({ ch, v }); };
+    r.e->handle (MidiEvent::noteOn (0, 61, 90));
+    r.e->handle (MidiEvent::noteOff (0, 61));
+    r.e->handle (MidiEvent::bend (0, -8192));
+    REQUIRE (notes.size() == 2);
+    CHECK (notes[0] == std::array<int, 4> { 0, 61, 90, 1 });
+    CHECK (notes[1][3] == 0);
+    REQUIRE (bends.size() == 1);
+    CHECK (bends[0] == std::array<int, 2> { 0, -8192 });
+    // default encoder flags: nothing changes
+    MidiOutEncoder enc (grab());
+    CHECK (! enc.arpByBoard());
+    CHECK (! enc.bendByBoard());
+}
+
+TEST_CASE ("midiout: clock bytes and no pulses before start", "[midiout]")
+{
+    MidiClockGen g;
+    CHECK (g.due (10.0) == 0);
+    CHECK (g.start (1.0) == 0xFA);
+    CHECK (g.running());
+    CHECK (g.stop() == 0xFC);
+    CHECK (g.due (100.0) == 0);
+    CHECK (g.resume (2.0) == 0xFB);
+    CHECK (MidiClockGen::pulses (3) == Bytes { 0xF8, 0xF8, 0xF8 });
+}
+
+TEST_CASE ("midiout: clock pulse counts, no drift", "[midiout]")
+{
+    for (double bpm : { 120.0, 90.0 })
+    {
+        MidiClockGen g;
+        g.setBpm (bpm);
+        g.start (5.0);
+        long long total = 0;
+        for (int i = 1; i <= 6000; ++i)   // 10 ms polls over 60 s
+        {
+            total += g.due (5.0 + i * 0.01);
+            if (i == 100)
+                CHECK (total == (long long) (24 * bpm / 60.0));   // first second
+        }
+        CHECK (total == (long long) (24 * bpm));   // exactly 24 per beat, 60 s
+    }
+}
+
+TEST_CASE ("midiout: clock jittery polls keep the count", "[midiout]")
+{
+    MidiClockGen g;
+    g.start (0.0);
+    long long total = 0;
+    double t = 0;
+    unsigned x = 12345;
+    while (t < 60.0)
+    {
+        x = x * 1103515245u + 12345u;
+        t += 0.001 + (x >> 16) % 40 / 1000.0;
+        total += g.due (t);
+    }
+    total += g.due (60.0);
+    CHECK (total == 2880);
+}
+
+TEST_CASE ("midiout: clock bpm change keeps phase", "[midiout]")
+{
+    MidiClockGen g;
+    g.start (0.0);
+    CHECK (g.due (1.0) == 48);   // 120 bpm
+    g.setBpm (60.0);
+    // next pulse of the old tempo at 1.0208333 stays, then 24 per second
+    CHECK (g.due (1.02) == 0);
+    CHECK (g.due (1.0209) == 1);
+    CHECK (g.due (2.0209) == 24);
+    g.setBpm (240.0);
+    int n = g.due (3.0209);   // next 60 bpm pulse at 2.0625, then 96 per second
+    CHECK (n == 93);
+    CHECK (g.due (3.0209) == 0);
+}
