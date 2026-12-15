@@ -316,6 +316,64 @@ TEST_CASE ("setup: USB mode has no Find, and the board serials do not take over 
     SetupPage::usbsidAttached = real;
 }
 
+TEST_CASE ("settings: transport midi and midiOutPort round trip and take part in ==", "[plugin]")
+{
+    BridgeSettings s;
+    CHECK (s.midiOutPort.isEmpty());
+    s.transport = "midi";
+    s.midiOutPort = "USBSID-Pico MIDI 1";
+    const auto back = BridgeSettings::fromValueTree (s.toValueTree());
+    CHECK (back.transport == "midi");
+    CHECK (back.midiOutPort == "USBSID-Pico MIDI 1");
+    CHECK (back == s);
+    auto other = back;
+    other.midiOutPort = "Other port";
+    CHECK_FALSE (other == back);
+    CHECK (BridgeSettings::fromValueTree (juce::ValueTree()).midiOutPort.isEmpty());
+}
+
+// The live port path (open, CC map read, notes out) needs a real or virtual MIDI device: not covered here.
+TEST_CASE ("midi transport: no port chosen, or a port that does not exist, does not connect", "[plugin]")
+{
+    SidBridgeProcessor proc;
+    BridgeSettings s;
+    s.transport = "midi";
+    proc.bridge().setSettings (s);
+    CHECK (waitFor ([&] { return proc.bridge().status().message == "Choose a MIDI output port"; }, 5000));
+    s.midiOutPort = "SIDwire test port that does not exist";
+    proc.bridge().setSettings (s);
+    CHECK (waitFor ([&] { return proc.bridge().status().message.startsWith ("MIDI: no MIDI output named"); }, 5000));
+    CHECK (proc.bridge().status().state == BridgeStatus::State::idle);
+}
+
+TEST_CASE ("setup: MIDI mode shows the port box instead of the address and Find", "[plugin]")
+{
+    const auto real = SetupPage::usbsidAttached;
+    SetupPage::usbsidAttached = [] { return false; };
+    SidBridgeProcessor proc;
+    BridgeSettings s;
+    s.host = "192.168.1.64";
+    s.transport = "midi";
+    s.enabled = false;
+    proc.bridge().setSettings (s);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* find = findById (*ed, "find");
+    auto* host = findById (*ed, "host");
+    auto* midiOut = findById (*ed, "midiOut");
+    REQUIRE (find != nullptr);
+    REQUIRE (host != nullptr);
+    REQUIRE (midiOut != nullptr);
+    dynamic_cast<SidBridgeEditor*> (ed.get())->showTab (SidBridgeEditor::Tab::setup);
+    pump (500);
+    CHECK (midiOut->isVisible());
+    CHECK_FALSE (host->isVisible());
+    CHECK_FALSE (find->isVisible());
+    s.transport = "http";
+    proc.bridge().setSettings (s);
+    CHECK (waitFor ([&] { return find->isVisible() && host->isVisible() && ! midiOut->isVisible(); }));
+    SetupPage::usbsidAttached = real;
+}
+
 TEST_CASE ("setup: the knobs switch offers every SID", "[plugin]")
 {
     FakeC64U fake;

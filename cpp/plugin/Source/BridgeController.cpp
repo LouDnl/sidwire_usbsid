@@ -22,6 +22,7 @@ juce::ValueTree BridgeSettings::toValueTree() const
     t.setProperty ("video", video, nullptr);
     t.setProperty ("transport", transport, nullptr);
     t.setProperty ("notePort", notePort, nullptr);
+    t.setProperty ("midiOutPort", midiOutPort, nullptr);
     t.setProperty ("encoderPort", encoderPort, nullptr);
     t.setProperty ("enabled", enabled, nullptr);
     t.setProperty ("hearC64", hearC64, nullptr);
@@ -51,6 +52,7 @@ BridgeSettings BridgeSettings::fromValueTree (const juce::ValueTree& t)
     s.video = t.getProperty ("video", s.video);
     s.transport = t.getProperty ("transport", s.transport);
     s.notePort = t.getProperty ("notePort", s.notePort);
+    s.midiOutPort = t.getProperty ("midiOutPort", s.midiOutPort);
     s.encoderPort = t.getProperty ("encoderPort", s.encoderPort);
     s.enabled = t.getProperty ("enabled", s.enabled);
     s.hearC64 = t.getProperty ("hearC64", s.hearC64);
@@ -68,6 +70,7 @@ bool BridgeSettings::operator== (const BridgeSettings& o) const
 {
     return host == o.host && usbSerials == o.usbSerials && password == o.password && layout == o.layout && mode == o.mode
         && bases == o.bases && voices == o.voices && video == o.video && transport == o.transport && notePort == o.notePort
+        && midiOutPort == o.midiOutPort
         && encoderPort == o.encoderPort && enabled == o.enabled && hearC64 == o.hearC64
         && profile == o.profile && presetsFile == o.presetsFile && knobsTarget == o.knobsTarget;
 }
@@ -419,6 +422,7 @@ void BridgeController::setStatus (BridgeStatus::State s, const juce::String& msg
     {
         st.voices.clear();
         st.held.reset();
+        st.ccMap.clear();
     }
 }
 
@@ -506,6 +510,147 @@ static juce::String findInputIdentifier (const juce::String& name)
     return {};
 }
 
+namespace {
+
+/// Register writes go nowhere in transport midi: the engine still tracks voices and patches.
+class NullTransport : public Transport
+{
+public:
+    void write (uint16_t, const std::vector<uint8_t>&) override {}
+};
+
+/// Collects the CC map DATA replies (F0 50 2E page ... F7) arriving on a MIDI input.
+class CcMapReader : public juce::MidiInputCallback
+{
+public:
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override
+    {
+        const auto* d = m.getRawData();
+        const auto n = (size_t) m.getRawDataSize();
+        if (! m.isSysEx() || n < 5 || d[1] != 0x50 || d[2] != 0x2E)
+            return;
+        std::lock_guard g (mutex);
+        for (auto& f : frames)
+            if (f[3] == d[3])   // a page seen already: parseCcMapDump refuses duplicates
+                return;
+        frames.emplace_back (d, d + n);
+    }
+    size_t count() const
+    {
+        std::lock_guard g (mutex);
+        return frames.size();
+    }
+    std::vector<std::vector<uint8_t>> take() const
+    {
+        std::lock_guard g (mutex);
+        return frames;
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::vector<std::vector<uint8_t>> frames;
+};
+
+/// What the message thread opens for transport midi. Shared with the callback: a bridge thread
+/// that gave up waiting leaves nothing dangling. in is declared after reader: it closes first.
+struct MidiPortJob
+{
+    CcMapReader reader;
+    std::unique_ptr<juce::MidiOutput> out;
+    std::unique_ptr<juce::MidiInput> in;
+    juce::String problem;
+    juce::WaitableEvent done;
+};
+
+constexpr int kCcMapTimeoutMs = 1500;
+
+/// Raw MIDI bytes out. A sysex frame comes with F0 / F7: JUCE adds its own framing.
+void sendMidiBytes (juce::MidiOutput& out, const std::vector<uint8_t>& b)
+{
+    if (b.empty())
+        return;
+    if (b.front() == 0xF0)
+    {
+        const size_t end = b.back() == 0xF7 ? b.size() - 1 : b.size();
+        if (end > 1)
+            out.sendMessageNow (juce::MidiMessage::createSysExMessage (b.data() + 1, (int) (end - 1)));
+        return;
+    }
+    out.sendMessageNow (juce::MidiMessage (b.data(), (int) b.size()));
+}
+
+} // namespace
+
+bool BridgeController::openMidiOut (const juce::String& port, juce::String& problem)
+{
+    // JUCE lists and opens MIDI devices on the message thread: ask it, wait on this thread
+    auto job = std::make_shared<MidiPortJob>();
+    juce::MessageManager::callAsync ([job, port] {
+        juce::String name, outId;
+        for (auto& d : juce::MidiOutput::getAvailableDevices())
+            if (d.name == port)
+            {
+                name = d.name;
+                outId = d.identifier;
+                break;
+            }
+        if (outId.isEmpty())
+            for (auto& d : juce::MidiOutput::getAvailableDevices())
+                if (d.name.containsIgnoreCase (port))
+                {
+                    name = d.name;
+                    outId = d.identifier;
+                    break;
+                }
+        if (outId.isEmpty())
+            job->problem = "no MIDI output named " + port;
+        else if (! (job->out = juce::MidiOutput::openDevice (outId)))
+            job->problem = "cannot open MIDI output " + name + " (in use by another app?)";
+        else if (auto inId = findInputIdentifier (name); inId.isNotEmpty())
+        {
+            if ((job->in = juce::MidiInput::openDevice (inId, &job->reader)))
+                job->in->start();
+        }
+        job->done.signal();
+    });
+    const auto t0 = juce::Time::getMillisecondCounter();
+    while (! job->done.wait (20))
+        if (threadShouldExit() || juce::Time::getMillisecondCounter() - t0 > 3000)
+        {
+            problem = "MIDI ports did not open in time";
+            return false;
+        }
+    if (job->problem.isNotEmpty())
+    {
+        problem = job->problem;
+        return false;
+    }
+
+    // the board's live CC map: one page at a time, 1.5 s in all, answers on the input of the same device
+    std::optional<CcMap> map;
+    if (job->in != nullptr)
+    {
+        const auto deadline = juce::Time::getMillisecondCounter() + (juce::uint32) kCcMapTimeoutMs;
+        for (int page = 0; page < kCcMapPages; ++page)
+        {
+            sendMidiBytes (*job->out, buildCcMapDumpRequest (page));
+            while (job->reader.count() <= (size_t) page && juce::Time::getMillisecondCounter() < deadline && ! threadShouldExit())
+                juce::Thread::sleep (5);
+            if (job->reader.count() <= (size_t) page)
+                break;
+        }
+        map = parseCcMapDump (job->reader.take());
+        job->in->stop();
+        job->in.reset();
+    }
+    midiCcNote = map ? "CC map: read from board" : "CC map: defaults (board did not answer)";
+    midiOut = std::move (job->out);
+    auto* o = midiOut.get();
+    midiEnc = std::make_unique<MidiOutEncoder> ([o] (const std::vector<uint8_t>& b) { sendMidiBytes (*o, b); },
+                                               map.value_or (CcMap::defaults()));
+    return true;
+}
+
 bool BridgeController::connect()
 {
     auto s = getSettings();
@@ -516,15 +661,22 @@ bool BridgeController::connect()
     }
     // "usbsid": USBSID-Pico boards over USB, picked by serial (empty = every attached
     // board): no network involved.
+    // "midi": a USBSID-Pico's MIDI port, played with notes and CCs; no register transport.
     const bool usb = s.transport == "usbsid";
-    const juce::String target = usb ? juce::String ("the USBSID-Pico boards") : s.host.trim();
-    if (! usb && s.host.trim().isEmpty())
+    const bool midi = s.transport == "midi";
+    const juce::String target = midi ? s.midiOutPort : usb ? juce::String ("the USBSID-Pico boards") : s.host.trim();
+    if (midi && s.midiOutPort.isEmpty())
+    {
+        setStatus (BridgeStatus::State::idle, "Choose a MIDI output port");
+        return false;
+    }
+    if (! usb && ! midi && s.host.trim().isEmpty())
     {
         setStatus (BridgeStatus::State::idle, "Enter the C64U's IP address");
         return false;
     }
     juce::String holder;
-    if (! acquireLock (usb ? juce::String ("usbsid") : s.host.trim(), holder))
+    if (! acquireLock (midi ? "midi:" + s.midiOutPort : usb ? juce::String ("usbsid") : s.host.trim(), holder))
     {
         setStatus (BridgeStatus::State::lockedOut,
                    "Another bridge (pid " + holder + ") is driving " + target + " - quit it first");
@@ -535,7 +687,34 @@ bool BridgeController::connect()
     int clock = s.video.equalsIgnoreCase ("NTSC") ? kNtscClock : kPalClock;
     via = {};
     http = nullptr;
-    if (usb)
+    midiMode = false;
+    sidsInfo = {};
+    sidAddresses = {};
+    sidsProblem = false;
+    bool dma = false;
+    if (midi)
+    {
+        juce::String problem;
+        if (! openMidiOut (s.midiOutPort, problem))
+        {
+            releaseLock();
+            setStatus (BridgeStatus::State::idle, "MIDI: " + problem);
+            return false;
+        }
+        midiMode = true;
+        midiPortName = s.midiOutPort;
+        juce::StringArray list;
+        for (auto base : UsbSidTransport::synthBases (kMidiOutSids))
+        {
+            states.emplace_back (base, clock);
+            list.add (juce::String::formatted ("$%04X", (unsigned) base));
+        }
+        sidAddresses = list.joinIntoString (", ");
+        sidsInfo = juce::String (kMidiOutSids) + " SIDs over MIDI, channels 1-" + juce::String (kMidiOutSids);
+        transport = std::make_unique<NullTransport>();
+        via = "MIDI";
+    }
+    else if (usb)
     {
         std::vector<std::string> serials;
         for (auto& t : juce::StringArray::fromTokens (s.usbSerials, ", ;", ""))
@@ -569,7 +748,7 @@ bool BridgeController::connect()
 
         for (auto base : sidBases (s, hostOnly, o.port))
             states.emplace_back (base, clock);
-        bool dma = s.transport == "dma";
+        dma = s.transport == "dma";
         if (dma)
         {
             int dmaPort = s.host.trim().containsChar (':') ? o.port : 64;
@@ -652,6 +831,8 @@ bool BridgeController::connect()
         cfg.patch.filterMode = filterModeNames()[(size_t) std::lround (params.filterMode->convertFrom0to1 (params.filterMode->getValue()))];
     currentVelocity (cfg.velocity, cfg.velocityAmount);
     engine = std::make_unique<Engine> (*flusher, cfg, presets());
+    if (midiMode && midiEnc)
+        midiEnc->attach (*engine);   // before initChip: it sends the first patch CCs
     lastFx = effectsFrom (params.fx);
     engine->setEffects (lastFx);   // used with 8 SIDs or more in poly layout
     for (size_t i = 0; i < keptPresets.size() && i < engine->parts.size(); ++i)
@@ -683,7 +864,7 @@ bool BridgeController::connect()
     lanDenied = false;
     lastLanCheck = -100;   // a new address: check it at once if it can't be reached
     audioRetryS = 0.5;   // a first failure is tried again after 1 s
-    if (s.hearC64 && ! usb)
+    if (s.hearC64 && ! usb && ! midi)
         startAudio (s);
 
     discardHostMidi();   // drop host MIDI that piled up while disconnected (before "connected" shows)
@@ -972,6 +1153,11 @@ void BridgeController::disconnect()
         flusher->stop (true);
     engine.reset();
     flusher.reset();
+    if (midiEnc)
+        midiEnc->allNotesOff();
+    midiEnc.reset();
+    midiOut.reset();   // closes the port
+    midiMode = false;
     if (transport)
         transport->close();
     http = nullptr;
@@ -1239,7 +1425,7 @@ void BridgeController::publishStatus()
     // can't reach the C64U: ask macOS whether Local Network privacy is the reason (every few s)
     if (flusher->connected)
         lanDenied = false;
-    else if (now - lastLanCheck > 5.0 && getSettings().transport != "usbsid")
+    else if (now - lastLanCheck > 5.0 && getSettings().transport != "usbsid" && ! midiMode)
     {
         lastLanCheck = now;
         lanDenied = localnet::denied (getSettings().host.trim().upToFirstOccurrenceOf (":", false, false));
@@ -1254,7 +1440,7 @@ void BridgeController::publishStatus()
             settings.setupDone = true;   // the window opens on Play from now on
         }
         st.state = BridgeStatus::State::connected;
-        st.message = "Connected to " + host + " via " + via;
+        st.message = "Connected to " + (midiMode ? midiPortName : host) + " via " + via;
     }
     else
     {
@@ -1273,6 +1459,7 @@ void BridgeController::publishStatus()
     else
         st.audio = audioError;
     st.via = via;
+    st.ccMap = midiMode ? midiCcNote : juce::String();
     st.errors = flusher->errors;
     st.presetName = engine->parts[0].patch.name;
     st.profileName = engine->config().profile.name;

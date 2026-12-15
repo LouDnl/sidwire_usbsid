@@ -34,7 +34,8 @@ private:
     juce::String selectedProfile() const;
     void startFind();
     void openForUsbsid();
-    void applyMode (bool usb);     // card 1 for USBSID-Pico boards or a C64 Ultimate
+    void applyMode (const juce::String& transport);   // card 1 for USBSID-Pico boards (usbsid, midi) or a C64 Ultimate
+    void fillOutputBox (juce::ComboBox&, const juce::String& current);   // MIDI outputs, for transport midi
     void showFound (const BridgeController::FindState&);
     void useDevice (const msid::FoundDevice&);
     void choosePresetsFile();
@@ -46,15 +47,17 @@ private:
     juce::Label addressLabel { {}, "Address" }, passwordLabel { {}, "Network password" }, basesLabel { {}, "SID addresses" },
                 viaLabel { {}, "Send via" }, videoLabel { {}, "Video" }, voicesLabel { {}, "Voices" }, findText, c64Info;
     juce::TextEditor host, password, bases;
+    juce::ComboBox midiOutBox;   // instead of host in transport midi
     juce::TextButton find { "Find" }, more, connectButton;
     std::vector<std::unique_ptr<juce::TextButton>> foundButtons;
     std::vector<msid::FoundDevice> found;
-    ui::Segmented via { { "DMA", "HTTP", "USB" } }, video { { "PAL", "NTSC" } };
+    ui::Segmented via { { "DMA", "HTTP", "USB", "MIDI" } }, video { { "PAL", "NTSC" } };
     // 24 / 30: SIDwire splits the C64U's UltiSIDs into 8 SIDs while connected (BridgeSettings::voices)
     ui::Segmented voices { { "As mapped", "24 voices", "30 voices" } };
     bool showMore = false, findWasRunning = false, autoUse = false;
     bool usbsidSeen = false;
-    bool usbMode = false;
+    bool usbMode = false;    // transport usbsid
+    bool midiMode = false;   // transport midi
     juce::uint32 usbsidChecked = 0;
 
     // 2: keyboard
@@ -62,7 +65,7 @@ private:
     juce::ComboBox profileBox, notePort, encoderPort;
     juce::TextButton openFolder { "Open profiles folder" };
     std::vector<ProfileEntry> shownProfiles;
-    juce::StringArray knownPorts;
+    juce::StringArray knownPorts, knownOutPorts;
 
     // 3: how you play
     juce::Label layoutLabel { {}, "Layout" }, targetLabel { {}, "Knobs and pads change" },

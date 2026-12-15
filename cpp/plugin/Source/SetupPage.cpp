@@ -76,7 +76,11 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
     via.setComponentID ("via");
     via.onChange = [this] (int) { pushSettings(); };
     video.onChange = [this] (int) { pushSettings(); };
-    via.setTooltip ("DMA needs \"Ultimate DMA Service\" on in the C64U's Network Settings; without it SIDwire uses HTTP by itself. USB plays USBSID-Pico boards: the address field then holds board serials (empty = every board).");
+    midiOutBox.setComponentID ("midiOut");
+    midiOutBox.setTooltip ("The MIDI port of your USBSID-Pico: SIDwire plays it with notes and CCs, and reads its CC map when connecting.");
+    midiOutBox.onChange = [this] { pushSettings(); };
+    addChildComponent (midiOutBox);
+    via.setTooltip ("DMA needs \"Ultimate DMA Service\" on in the C64U's Network Settings; without it SIDwire uses HTTP by itself. USB plays USBSID-Pico boards: the address field then holds board serials (empty = every board). MIDI plays one USBSID-Pico through its MIDI port.");
     addAndMakeVisible (via);
     addAndMakeVisible (video);
     voices.setComponentID ("voices");
@@ -308,14 +312,38 @@ void SetupPage::showSidCount (int sids)
     targetMany.setVisible (sids > 2);
 }
 
+void SetupPage::fillOutputBox (juce::ComboBox& box, const juce::String& current)
+{
+    box.clear (juce::dontSendNotification);
+    box.addItem ("Choose a MIDI port", 1);
+    int id = 2, selected = 1;
+    for (auto& d : juce::MidiOutput::getAvailableDevices())
+    {
+        box.addItem (d.name, id);
+        if (d.name == current)
+            selected = id;
+        ++id;
+    }
+    if (current.isNotEmpty() && selected == 1)   // saved port not present right now: keep it listed
+    {
+        box.addItem (current + " (not connected)", id);
+        selected = id;
+    }
+    box.setSelectedId (selected, juce::dontSendNotification);
+}
+
 void SetupPage::loadSettings()
 {
     auto s = proc.bridge().getSettings();
-    applyMode (s.transport == "usbsid");
+    applyMode (s.transport);
     host.setText (usbMode ? s.usbSerials : s.host, false);
     password.setText (s.password, false);
     bases.setText (s.bases.equalsIgnoreCase ("auto") ? juce::String() : s.bases, false);   // empty = auto
-    via.setSelected (s.transport == "usbsid" ? 2 : s.transport == "http" ? 1 : 0);
+    via.setSelected (s.transport == "midi" ? 3 : s.transport == "usbsid" ? 2 : s.transport == "http" ? 1 : 0);
+    fillOutputBox (midiOutBox, s.midiOutPort);
+    knownOutPorts.clear();
+    for (auto& d : juce::MidiOutput::getAvailableDevices())
+        knownOutPorts.add (d.name);
     video.setSelected (s.video == "NTSC" ? 1 : 0);
     layout.setSelected (s.layout == "split" ? 1 : 0);
     voices.setSelected (s.voices == "24" ? 1 : s.voices == "30" ? 2 : 0);
@@ -333,10 +361,12 @@ void SetupPage::loadSettings()
 void SetupPage::pushSettings()
 {
     auto s = proc.bridge().getSettings();   // keeps what this page doesn't show
-    (usbMode ? s.usbSerials : s.host) = host.getText().trim();   // what the box showed, before a mode change
+    if (! midiMode)   // the box is hidden then
+        (usbMode ? s.usbSerials : s.host) = host.getText().trim();   // what the box showed, before a mode change
     s.password = password.getText();
     s.bases = bases.getText().trim().isEmpty() ? juce::String ("auto") : bases.getText().trim();
-    s.transport = via.selected() == 2 ? "usbsid" : via.selected() == 1 ? "http" : "dma";
+    s.transport = via.selected() == 3 ? "midi" : via.selected() == 2 ? "usbsid" : via.selected() == 1 ? "http" : "dma";
+    s.midiOutPort = portFrom (midiOutBox);
     s.video = video.selected() == 1 ? "NTSC" : "PAL";
     s.layout = layout.selected() == 1 ? "split" : "poly";
     s.voices = voices.selected() == 1 ? "24" : voices.selected() == 2 ? "30" : "mapped";
@@ -385,6 +415,14 @@ void SetupPage::fillProfiles()
 
 void SetupPage::refreshPorts()
 {
+    juce::StringArray outs;
+    for (auto& d : juce::MidiOutput::getAvailableDevices())
+        outs.add (d.name);
+    if (outs != knownOutPorts && ! midiOutBox.isPopupActive())
+    {
+        knownOutPorts = outs;
+        fillOutputBox (midiOutBox, proc.bridge().getSettings().midiOutPort);
+    }
     juce::StringArray now;
     for (auto& d : juce::MidiInput::getAvailableDevices())
         now.add (d.name);
@@ -418,7 +456,7 @@ void SetupPage::choosePresetsFile()
 void SetupPage::autoFindIfNeeded()
 {
     auto s = proc.bridge().getSettings();
-    if (s.transport != "usbsid" && ! s.setupDone && s.host.trim().isEmpty() && ! proc.bridge().findState().running)
+    if (s.transport != "usbsid" && s.transport != "midi" && ! s.setupDone && s.host.trim().isEmpty() && ! proc.bridge().findState().running)
     {
         autoUse = true;
         startFind();
@@ -442,24 +480,29 @@ void SetupPage::openForUsbsid()
 }
 
 // card 1 asks for other things over USB than over the network
-void SetupPage::applyMode (bool usb)
+void SetupPage::applyMode (const juce::String& transport)
 {
-    if (usb == usbMode)
+    const bool usb = transport == "usbsid", midi = transport == "midi";
+    if (usb == usbMode && midi == midiMode)
         return;
     usbMode = usb;
+    midiMode = midi;
     const auto s = proc.bridge().getSettings();
-    c64.setHeading (usb ? "Your USBSID-Pico" : "Your C64 Ultimate");
-    addressLabel.setText (usb ? "Board serials" : "Address", juce::dontSendNotification);
+    c64.setHeading (usb || midi ? "Your USBSID-Pico" : "Your C64 Ultimate");
+    addressLabel.setText (midi ? "MIDI output port" : usb ? "Board serials" : "Address", juce::dontSendNotification);
     host.setTextToShowWhenEmpty (usb ? "empty = every board" : "192.168.x.x", label);
     host.setText (usb ? s.usbSerials : s.host, false);
     host.repaint();
-    find.setVisible (! usb);
+    host.setVisible (! midi);
+    midiOutBox.setVisible (midi);
+    find.setVisible (! usb && ! midi);
     foundButtons.clear();
     found.clear();
-    findText.setText (usb ? "Plays over USB, no network needed. Leave the serials empty to use every attached board."
-                          : "Press Find to search your network, or type the address shown in the C64U's network menu.",
+    findText.setText (midi ? "Plays notes and CCs over the board's MIDI port. When connecting, SIDwire reads the board's CC map."
+                      : usb ? "Plays over USB, no network needed. Leave the serials empty to use every attached board."
+                            : "Press Find to search your network, or type the address shown in the C64U's network menu.",
                       juce::dontSendNotification);
-    const bool audio = standalone::deviceManager() != nullptr && ! usb;   // only the C64U streams audio
+    const bool audio = standalone::deviceManager() != nullptr && ! usb && ! midi;   // only the C64U streams audio
     audioOutLabel.setVisible (audio);
     audioOut.setVisible (audio);
     resized();
@@ -545,9 +588,9 @@ void SetupPage::refresh (const BridgeStatus& st)
                 fillProfiles();
         }
     }
-    applyMode (proc.bridge().getSettings().transport == "usbsid");
+    applyMode (proc.bridge().getSettings().transport);
     auto f = proc.bridge().findState();
-    if (! usbMode)
+    if (! usbMode && ! midiMode)
         showFound (f);
     if (findWasRunning && f.finished)
     {
@@ -555,7 +598,7 @@ void SetupPage::refresh (const BridgeStatus& st)
         int usable = 0;
         for (auto& d : f.found)
             usable += d.locked ? 0 : 1;
-        if (! usbMode && autoUse && f.found.size() == 1 && usable == 1 && host.getText().trim().isEmpty())
+        if (! usbMode && ! midiMode && autoUse && f.found.size() == 1 && usable == 1 && host.getText().trim().isEmpty())
             useDevice (f.found[0]);   // first run, exactly one: just use it
         autoUse = false;
     }
@@ -623,10 +666,13 @@ void SetupPage::refresh (const BridgeStatus& st)
     bool nowReady = connected;
     bool blocked = ! connected && st.lanBlocked;
     readyTitle = connected ? juce::String ("Ready to play") : blocked ? localnet::headline() : juce::String ("Not connected yet");
-    readyLine = connected ? "Connected to " + (usbMode ? juce::String ("your USBSID-Pico") : s.host) + ". Play a key: the voices light up on the Play tab."
+    readyLine = connected ? "Connected to " + (midiMode ? s.midiOutPort : usbMode ? juce::String ("your USBSID-Pico") : s.host) + ". "
+                              + (midiMode && st.ccMap.isNotEmpty() ? st.ccMap + ". " : juce::String())
+                              + "Play a key: the voices light up on the Play tab."
               : blocked   ? localnet::whatToDo()
                           : st.message.isNotEmpty() ? st.message
-                          : juce::String (usbMode ? "Plug in a USBSID-Pico and press Connect." : "Enter your C64U's address or press Find.");
+                          : juce::String (midiMode ? "Choose the USBSID-Pico's MIDI port and press Connect."
+                                          : usbMode ? "Plug in a USBSID-Pico and press Connect." : "Enter your C64U's address or press Find.");
     if (blocked != lanBlocked)
     {
         lanBlocked = blocked;
@@ -708,12 +754,13 @@ void SetupPage::resized()
     addressLabel.setBounds (c.removeFromTop (16));
     c.removeFromTop (4);
     auto row = c.removeFromTop (36);
-    if (! usbMode)
+    if (! usbMode && ! midiMode)
     {
         find.setBounds (row.removeFromRight (76));
         row.removeFromRight (6);
     }
     host.setBounds (row);
+    midiOutBox.setBounds (row.withHeight (34));
     c.removeFromTop (8);
     auto bottom = c.removeFromBottom (34);
     connectButton.setBounds (bottom);
@@ -747,8 +794,8 @@ void SetupPage::resized()
         for (auto* comp : std::initializer_list<juce::Component*> { &viaLabel, &via, &videoLabel, &video })
             comp->setVisible (true);
         for (auto* comp : std::initializer_list<juce::Component*> { &passwordLabel, &password, &basesLabel, &bases, &voicesLabel, &voices })
-            comp->setVisible (! usbMode);
-        if (! usbMode)
+            comp->setVisible (! usbMode && ! midiMode);
+        if (! usbMode && ! midiMode)
         {
             place (c, passwordLabel, password);
             place (c, basesLabel, bases);

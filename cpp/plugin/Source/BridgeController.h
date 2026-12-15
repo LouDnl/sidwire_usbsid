@@ -18,6 +18,7 @@
 #include "msid/SidDetect.h"
 #include "msid/Finder.h"
 #include "msid/HttpTransport.h"
+#include "msid/MidiOut.h"
 
 #include "AudioStreamReceiver.h"
 #include "InstanceLock.h"
@@ -42,7 +43,8 @@ struct BridgeSettings
     juce::String voices = "mapped";      // mapped (the SIDs the C64U maps) | 24 (8 UltiSIDs) | 30 (8 UltiSIDs + the sockets):
                                          // 24 and 30 change the C64U's SID addressing while connected (see sidrestore)
     juce::String video = "PAL";          // PAL | NTSC
-    juce::String transport = "dma";      // dma (Ultimate DMA Service, TCP 64; falls back to HTTP) | http
+    juce::String transport = "dma";      // dma (Ultimate DMA Service, TCP 64; falls back to HTTP) | http | usbsid | midi
+    juce::String midiOutPort;            // transport midi: MIDI output port name of a USBSID-Pico ("" = none chosen)
     juce::String notePort;               // direct MIDI input for notes ("" = host MIDI)
     juce::String encoderPort;            // direct MIDI input for knobs / buttons ("" = the profile's controls port, if present)
     juce::String profile = "generic";    // controller profile id (Profiles)
@@ -73,6 +75,7 @@ struct BridgeStatus
     juce::String via;                    // "DMA" or "HTTP ..."
     juce::String audio;                  // C64 audio stream state ("" = off)
     juce::String notice;                 // a problem with the profile / presets file ("" = none)
+    juce::String ccMap;                  // transport midi: where the CC map came from ("" = other transports)
     juce::String sids;                   // which SIDs are played, e.g. "Found: $D400 socket 1 (6581)"
     juce::String sidAddresses;           // the addresses in use, e.g. "$D400, $D420"
     bool sidsProblem = false;            // sids needs the user's attention (fallback, unmapped address, split on one SID)
@@ -126,6 +129,9 @@ inline const juce::StringArray& velocityModes()
     static const juce::StringArray m { "off", "sustain", "volume" };
     return m;
 }
+
+/// SIDs the engine drives in transport midi (firmware channels 1-3).
+constexpr int kMidiOutSids = 3;
 
 class BridgeController : private juce::Thread, private juce::MidiInputCallback
 {
@@ -210,6 +216,9 @@ private:
     bool applyVoices (const BridgeSettings&, const juce::String& hostOnly, int port, juce::String& problem);
     /// Puts back what applyVoices changed (kept for the next connect when the C64U doesn't answer).
     void restoreVoices();
+    /// Transport midi: opens the output port (and its input twin) and reads the board's CC map.
+    /// False with problem set when the port can't be opened. Sets midiOut, midiEnc and midiCcNote.
+    bool openMidiOut (const juce::String& port, juce::String& problem);
     void disconnect();
     void drainEvents();
     void syncParams();
@@ -289,6 +298,11 @@ private:
     std::unique_ptr<msid::Transport> transport;
     msid::HttpTransport* http = nullptr;   // set when transport is HTTP (latency stats)
     juce::String via;
+    // transport midi: notes and CCs go out as raw MIDI, the engine writes to a null transport
+    std::unique_ptr<juce::MidiOutput> midiOut;
+    std::unique_ptr<msid::MidiOutEncoder> midiEnc;   // declared after midiOut: closes first
+    bool midiMode = false;
+    juce::String midiPortName, midiCcNote;
     AudioStreamReceiver audio;
     juce::String audioError;
     juce::String sidsInfo, sidAddresses;  // BridgeStatus::sids / sidAddresses
