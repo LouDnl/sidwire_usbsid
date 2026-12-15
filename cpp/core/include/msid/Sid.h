@@ -71,8 +71,9 @@ public:
 
     Batch chunks (DirtySet offsets, int maxGap = kNumRegs, const uint8_t* src = nullptr) const;
     bool gateOffPending (int voice) const;
-    /// Dirty set -> ordered writes (see sid.py SidState.snapshot).
-    Batch snapshot (bool strictOrder = true);
+    /// Dirty set -> ordered writes (see sid.py SidState.snapshot). firstPhase, if given, gets how
+    /// many of the writes must land before the rest (all of them unless the gate waits for rates).
+    Batch snapshot (bool strictOrder = true, size_t* firstPhase = nullptr);
 
     static int voff (int voice);
     void setFreq (int voice, int fn);

@@ -24,6 +24,7 @@ public:
     void paint (juce::Graphics&) override;
 
 private:
+    void showMoreState();   // the More / Fewer settings button's text and chevron
     void loadSettings();
     void pushSettings();
     void fillPortBox (juce::ComboBox&, const juce::String& noneLabel, const juce::String& current);
@@ -34,7 +35,6 @@ private:
     void startFind();
     void openForUsbsid();
     void applyMode (bool usb);     // card 1 for USBSID-Pico boards or a C64 Ultimate
-    void offerSids (int count);    // SID choices for the knobs
     void showFound (const BridgeController::FindState&);
     void useDevice (const msid::FoundDevice&);
     void choosePresetsFile();
@@ -44,16 +44,17 @@ private:
 
     // 1: C64 Ultimate
     juce::Label addressLabel { {}, "Address" }, passwordLabel { {}, "Network password" }, basesLabel { {}, "SID addresses" },
-                viaLabel { {}, "Send via" }, videoLabel { {}, "Video" }, findText, c64Info;
+                viaLabel { {}, "Send via" }, videoLabel { {}, "Video" }, voicesLabel { {}, "Voices" }, findText, c64Info;
     juce::TextEditor host, password, bases;
     juce::TextButton find { "Find" }, more, connectButton;
     std::vector<std::unique_ptr<juce::TextButton>> foundButtons;
     std::vector<msid::FoundDevice> found;
     ui::Segmented via { { "DMA", "HTTP", "USB" } }, video { { "PAL", "NTSC" } };
+    // 24 / 30: SIDwire splits the C64U's UltiSIDs into 8 SIDs while connected (BridgeSettings::voices)
+    ui::Segmented voices { { "As mapped", "24 voices", "30 voices" } };
     bool showMore = false, findWasRunning = false, autoUse = false;
     bool usbsidSeen = false;
     bool usbMode = false;
-    int sidChoices = 2;
     juce::uint32 usbsidChecked = 0;
 
     // 2: keyboard
@@ -66,7 +67,10 @@ private:
     // 3: how you play
     juce::Label layoutLabel { {}, "Layout" }, targetLabel { {}, "Knobs and pads change" },
                 presetsLabel { {}, "Presets" }, presetsName;
-    ui::Segmented layout { { "Poly", "Split ch1 / ch2" } }, target { { "Both SIDs", "SID 1", "SID 2" } };   // offerSids()
+    ui::Segmented layout { { "Poly", "Split ch1 / ch2" } }, target { { "Both SIDs", "SID 1", "SID 2" } };
+    juce::ComboBox targetMany;   // instead of target when more than two SIDs play
+    int sidsShown = 2;           // SIDs in use, as target / targetMany and the split label show them
+    void showSidCount (int sids);
     juce::TextButton loadPresets { "Load file..." }, builtinPresets { "Built-in" };
     // standalone app only: where the streamed C64U audio plays
     juce::Label audioOutLabel { {}, "Audio output (for Stream C64U audio)" };

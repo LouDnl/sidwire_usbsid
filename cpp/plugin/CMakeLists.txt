@@ -31,6 +31,10 @@ target_sources(SidBridge PRIVATE
     Source/BridgeController.h
     Source/InstanceLock.cpp
     Source/InstanceLock.h
+    Source/SidRestore.cpp
+    Source/SidRestore.h
+    Source/EffectsPanel.cpp
+    Source/EffectsPanel.h
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/About.cpp
@@ -81,6 +85,8 @@ if(MSID_BUILD_TESTS)
         Source/AudioStreamReceiver.cpp
         Source/BridgeController.cpp
         Source/InstanceLock.cpp
+        Source/SidRestore.cpp
+        Source/EffectsPanel.cpp
         Source/PluginEditor.cpp
         Source/About.cpp
         Source/Updates.cpp

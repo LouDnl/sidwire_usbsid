@@ -74,6 +74,28 @@ public:
 
     void gate (int sidIndex, int voice, bool on);
     void barrier();
+    /// One write per batch phase instead of one per SID: the span from the lowest to the highest
+    /// changed address, the registers in between as last sent (the C64U takes a DMA write for
+    /// about the same time whatever its size). Only when the SIDs sit next to each other, $20
+    /// apart with no gap; false (and off) otherwise. Strict order still holds: a gate that waits
+    /// for its rates goes in a second write.
+    bool setMergeSpan (bool on);
+    bool mergeSpan() const { return merge; }
+    /// Soft mode/volume: $18 (filter mode + volume) and $17's routing never step on every SID
+    /// at once (nor a silent SID at all): each step thumps (the 6581's DC), and ten together clip the C64U's mix.
+    /// A silent SID (no gate, no frequency) moves one volume step at a time and changes its filter
+    /// mode and routing at volume 0, which it can't be heard doing. A sounding SID takes a new
+    /// volume at once (one such jump per kSoftJumpGapMs), and dips to 0 and back in kDuckStep
+    /// steps for a new mode or routing (about 40 ms: the sound is changing anyway). The flush thread keeps
+    /// going until all of it has landed.
+    /// On for SIDwire's bridge (any number of SIDs, merged or not); off by default, so the
+    /// Flusher writes exactly what bridge.py's does (golden vectors).
+    void setSoftModeVol (bool on) { std::lock_guard g (lock); soft = on; }
+    static constexpr int kSoftStepsPerWrite = 4;      // silent SIDs' volume steps in one write
+    static constexpr double kSoftJumpGapMs = 4.5;     // between two sounding SIDs' jumps
+    static constexpr int kDuckStep = 4;               // a sounding SID's volume step around a new mode
+    static constexpr int kDuckStepsPerWrite = 8;      // ... and all of theirs in one write
+    bool smoothing() const { return softPending; }
     int flush();   // throws on transport failure (after marking everything for resync)
     void idle();   // lets the transport keep its connection alive; throws like flush()
 
@@ -91,12 +113,21 @@ public:
 
 private:
     void commitLocked();
+    struct Held { size_t sid; int off; uint8_t want; };
+    void softenModeVol (std::vector<Held>& restore);
+    void putBack (const std::vector<Held>& restore);
     void failed (const std::exception&);
     bool pending();
     void run();
 
     double interval;
     bool strictOrder;
+    bool merge = false;
+    bool soft = false;
+    std::atomic<bool> softPending { false };   // a $18 change was held back: flush again soon
+    double lastJump = -1.0;                    // seconds (steady clock) of the last sounding SID's jump
+    size_t softNext = 0;                       // round robin over the stepping SIDs
+    std::vector<bool> ducking;                 // a sounding SID dipping for a new mode, until back up
     std::mutex io;               // serialises sends; always taken before `lock`
     std::vector<Batch> queue;
     std::thread thread;

@@ -54,6 +54,7 @@ if(MSID_BUILD_TESTS)
         tests/ProfileTests.cpp
         tests/FinderTests.cpp
         tests/SidDetectTests.cpp
+        tests/EffectsTests.cpp
         tests/VectorTests.cpp)
     target_link_libraries(msid-core-tests PRIVATE msid::core Catch2::Catch2WithMain)
     target_compile_definitions(msid-core-tests PRIVATE

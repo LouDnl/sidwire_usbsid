@@ -7,8 +7,10 @@
 #include "Migration.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "SidRestore.h"
 
 #include <catch2/catch_session.hpp>
+#include <numeric>
 #include <set>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -842,6 +844,10 @@ int main (int argc, char* argv[])
     auto theme = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("msid-test.theme");
     theme.deleteFile();
     ui::themeFileOverride() = theme;
+    // nor the C64U settings SIDwire has to put back
+    auto restore = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("msid-test.c64u-restore");
+    restore.deleteFile();
+    sidrestore::fileOverride() = restore;
     return Catch::Session().run (argc, argv);
 }
 
@@ -1522,9 +1528,11 @@ std::string oneSocketAt (const char* addr)
 }
 
 /// A processor connected to fake with these bases / layout.
-void connectTo (SidBridgeProcessor& proc, FakeC64U& fake, const juce::String& bases = "auto", const juce::String& layout = "poly")
+void connectTo (SidBridgeProcessor& proc, FakeC64U& fake, const juce::String& bases = "auto", const juce::String& layout = "poly",
+                const juce::String& voices = "mapped")
 {
     BridgeSettings s;
+    s.voices = voices;
     s.host = "127.0.0.1:" + juce::String (fake.port);
     s.transport = "http";
     s.encoderPort = "-";
@@ -1614,4 +1622,900 @@ TEST_CASE ("SID addresses: typed lists are kept and checked; the old default bec
         CHECK (st.sids == "Found: $D400 socket 1 (6581); split needs two SIDs: playing poly");
         CHECK (st.sidsProblem);
     }
+}
+
+// ---------------------------------------------------------------- Voices 24 / 30
+
+namespace {
+
+std::string addressingOf (FakeC64U& fake, const char* item) { return fake.config ("SID%20Addressing", item); }
+
+bool asShipped (FakeC64U& fake)   // the fake's own SID addressing: sockets at D400 / D420, no UltiSIDs
+{
+    return addressingOf (fake, "SID Socket 1 Address") == "$D400" && addressingOf (fake, "SID Socket 2 Address") == "$D420"
+        && addressingOf (fake, "UltiSID 1 Address") == "Unmapped" && addressingOf (fake, "UltiSID 2 Address") == "Unmapped"
+        && addressingOf (fake, "UltiSID Range Split") == "Off";
+}
+
+juce::String keyOf (FakeC64U& fake) { return "127.0.0.1:" + juce::String (fake.port); }
+
+} // namespace
+
+TEST_CASE ("Voices 24: the C64U plays 8 UltiSIDs while connected, and is put back afterwards", "[plugin]")
+{
+    CHECK (BridgeSettings {}.voices == "mapped");   // never without asking
+    FakeC64U fake;
+    {
+        SidBridgeProcessor proc;
+        connectTo (proc, fake, "auto", "poly", "24");
+        auto st = proc.bridge().status();
+        CHECK (st.sidAddresses == "$D400, $D420, $D440, $D460, $D480, $D4A0, $D4C0, $D4E0");
+        CHECK_THAT (st.sids.toStdString(), ContainsSubstring ("24 voices: $D400 UltiSID 1.1, $D420 UltiSID 1.2, $D440 UltiSID 1.3"));
+        CHECK_FALSE (st.sidsProblem);
+        CHECK (waitFor ([&] { return proc.bridge().status().voices.size() == 24; }));
+        CHECK (addressingOf (fake, "SID Socket 1 Address") == "Unmapped");
+        CHECK (addressingOf (fake, "UltiSID Range Split") == "1/4 (A5,A6)");
+        // what to put back is on file before anything changed
+        CHECK (sidrestore::load (keyOf (fake)) == msid::ConfigItems { { "SID Socket 1 Address", "$D400" }, { "SID Socket 2 Address", "$D420" },
+                                                                     { "UltiSID 1 Address", "Unmapped" }, { "UltiSID 2 Address", "Unmapped" },
+                                                                     { "UltiSID Range Split", "Off" } });
+        // 24 notes: every voice of the last SID part plays
+        for (int n = 40; n < 64; ++n)
+        {
+            juce::AudioBuffer<float> buf (2, 64);
+            juce::MidiBuffer mb;
+            mb.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0);
+            proc.processBlock (buf, mb);
+        }
+        CHECK (waitFor ([&] { return (fake.at (0xD4E4) & 1) && (fake.at (0xD4EB) & 1) && (fake.at (0xD4F2) & 1); }));
+
+        auto s = proc.bridge().getSettings();   // Disconnect
+        s.enabled = false;
+        proc.bridge().setSettings (s);
+        CHECK (waitFor ([&] { return asShipped (fake); }));
+        CHECK (sidrestore::load (keyOf (fake)).empty());
+    }
+    {
+        SidBridgeProcessor proc;   // and on quit
+        connectTo (proc, fake, "auto", "poly", "24");
+        CHECK (addressingOf (fake, "UltiSID Range Split") == "1/4 (A5,A6)");
+    }
+    CHECK (asShipped (fake));
+    CHECK (sidrestore::load (keyOf (fake)).empty());
+}
+
+TEST_CASE ("Voices 30: the sockets and 8 UltiSIDs; back to the C64U's mapping puts it back", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "split", "30");
+    auto st = proc.bridge().status();
+    CHECK (st.sidAddresses == "$D440, $D460, $D480, $D4A0, $D4C0, $D4E0, $D500, $D520, $D540, $D560");
+    CHECK_THAT (st.sids.toStdString(), ContainsSubstring ("30 voices: $D440 socket 1 (6581), $D460 socket 2 (6581), $D480 UltiSID 1.1"));
+    CHECK (waitFor ([&] { return proc.bridge().status().voices.size() == 30; }));
+    // split: one SID per channel, channel 10 plays the last one
+    juce::AudioBuffer<float> buf (2, 64);
+    juce::MidiBuffer mb;
+    mb.addEvent (juce::MidiMessage::noteOn (10, 60, (juce::uint8) 100), 0);
+    proc.processBlock (buf, mb);
+    CHECK (waitFor ([&] { return (fake.at (0xD564) & 1) != 0; }));
+
+    auto s = proc.bridge().getSettings();
+    s.voices = "mapped";
+    proc.bridge().setSettings (s);
+    CHECK (waitFor ([&] { return proc.bridge().status().sidAddresses == "$D400, $D420"; }));
+    CHECK (asShipped (fake));
+}
+
+TEST_CASE ("Voices: what a killed SIDwire changed is put back on the next connect", "[plugin]")
+{
+    FakeC64U fake;
+    std::string body, error;
+    REQUIRE (msid::getSidAddressing ("127.0.0.1", fake.port, "", body, error));
+    auto settings = msid::multiSidSettings (msid::MultiSid::ultiSids);
+    sidrestore::save (keyOf (fake), msid::configValues (body, settings));
+    REQUIRE (msid::putSidAddressing ("127.0.0.1", fake.port, "", settings, error));   // ... and then it was killed
+    {
+        SidBridgeProcessor proc;   // now on the C64U's own mapping
+        connectTo (proc, fake);
+        CHECK (asShipped (fake));
+        CHECK (proc.bridge().status().sidAddresses == "$D400, $D420");
+        CHECK (sidrestore::load (keyOf (fake)).empty());
+    }
+    // killed again, and the next run wants 24 voices: it keeps the original values to put back
+    sidrestore::save (keyOf (fake), msid::configValues (body, settings));
+    REQUIRE (msid::putSidAddressing ("127.0.0.1", fake.port, "", settings, error));
+    {
+        SidBridgeProcessor proc;
+        connectTo (proc, fake, "auto", "poly", "24");
+        CHECK (proc.bridge().status().sidAddresses.startsWith ("$D400, $D420, $D440"));
+    }
+    CHECK (asShipped (fake));
+}
+
+TEST_CASE ("Voices: a value the C64U refuses puts everything back and plays its own mapping", "[plugin]")
+{
+    FakeC64U fake;
+    fake.refuseItem = "UltiSID Range Split";   // the last one: the others were already set
+    fake.refuseValue = "1/4 (A5,A6)";
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "poly", "24");
+    auto st = proc.bridge().status();
+    CHECK (st.sidAddresses == "$D400, $D420");
+    CHECK (st.sidsProblem);
+    CHECK_THAT (st.sids.toStdString(), ContainsSubstring ("Couldn't set up 24 voices (the C64U refused UltiSID Range Split = 1/4 (A5,A6)"));
+    CHECK (asShipped (fake));
+    CHECK (sidrestore::load (keyOf (fake)).empty());
+
+    auto saved = BridgeSettings::fromValueTree ([] { BridgeSettings b; b.voices = "30"; return b.toValueTree(); }());
+    CHECK (saved.voices == "30");
+}
+
+TEST_CASE ("Voices snapshot: 30 voices in split layout", "[.snapshot]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "split", "30");
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* editor = dynamic_cast<SidBridgeEditor*> (ed.get());
+    REQUIRE (editor != nullptr);
+    for (int ch = 1; ch <= 10; ++ch)
+        for (int k = 0; k < (ch % 3) + 1; ++k)
+        {
+            juce::AudioBuffer<float> buf (2, 64);
+            juce::MidiBuffer mb;
+            mb.addEvent (juce::MidiMessage::noteOn (ch, 40 + ch * 3 + k * 4, (juce::uint8) 100), 0);
+            proc.processBlock (buf, mb);
+        }
+    auto shoot = [&] (const juce::String& path) {
+        pump (400);
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+        juce::File out (path);
+        out.deleteFile();
+        juce::FileOutputStream os (out);
+        REQUIRE (juce::PNGImageFormat().writeImageToStream (img, os));
+    };
+    auto base = juce::SystemStats::getEnvironmentVariable ("MSID_SNAPSHOT", "/tmp/sidwire.png");
+    editor->showTab (SidBridgeEditor::Tab::play);
+    shoot (base.replace (".png", "-30.png"));
+    editor->showTab (SidBridgeEditor::Tab::setup);
+    if (auto* more = dynamic_cast<juce::Button*> (findById (*ed, "more")))
+        more->onClick();
+    shoot (base.replace (".png", "-30-setup.png"));
+}
+
+// Voices 24 and 30 on a real C64U (MSID_HW_HOST): split layout, one note per channel, each heard
+// on its own through the plugin's C64U audio; afterwards the C64U's SID addressing is as before.
+TEST_CASE ("hardware: Voices 24 and 30 on the C64U", "[.hardware]")
+{
+    auto hwHost = juce::SystemStats::getEnvironmentVariable ("MSID_HW_HOST", {});
+    REQUIRE (hwHost.isNotEmpty());
+    std::string before, error;
+    REQUIRE (msid::getSidAddressing (hwHost.toStdString(), 80, "", before, error));
+    auto items = msid::multiSidSettings (msid::MultiSid::withSockets);
+    for (auto voices : { "24", "30" })
+    {
+        SidBridgeProcessor proc;
+        const double hostRate = 48000.0;
+        const int block = 512;
+        proc.prepareToPlay (hostRate, block);
+        BridgeSettings s;
+        s.host = hwHost;
+        s.hearC64 = true;
+        s.layout = "split";
+        s.voices = voices;
+        proc.bridge().setSettings (s);
+        REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+        std::printf ("Voices %s: %s via %s\n", voices, proc.bridge().status().sids.toRawUTF8(), proc.bridge().status().via.toRawUTF8());
+        int sids = juce::String (voices).getIntValue() / 3;
+        CHECK (juce::StringArray::fromTokens (proc.bridge().status().sidAddresses, ",", "").size() == sids);
+
+        auto t0 = std::chrono::steady_clock::now();
+        int b = 0;
+        std::vector<float> out;
+        auto run = [&] (double seconds, const juce::MidiBuffer& mb = {}) {
+            int n = (int) (seconds * hostRate / block);
+            for (int i = 0; i < n; ++i, ++b)
+            {
+                juce::AudioBuffer<float> buf (2, block);
+                juce::MidiBuffer m (i == 0 ? mb : juce::MidiBuffer());
+                proc.processBlock (buf, m);
+                out.insert (out.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+                std::this_thread::sleep_until (t0 + std::chrono::microseconds ((long long) ((double) (b + 1) * block * 1e6 / hostRate)));
+                if (i % 20 == 0)
+                    pump (1);
+            }
+        };
+        auto hz = [] (int note) { return 440.0 * std::pow (2.0, (note - 69) / 12.0); };
+        run (1.5);   // the stream starts
+        int heard = 0;
+        for (int ch = 1; ch <= sids; ++ch)
+        {
+            int note = 45 + 3 * ch;
+            juce::MidiBuffer on, off;
+            on.addEvent (juce::MidiMessage::noteOn (ch, note, (juce::uint8) 110), 0);
+            off.addEvent (juce::MidiMessage::noteOff (ch, note), 0);
+            run (0.4, on);
+            out.clear();
+            run (0.5);
+            run (0.3, off);
+            // periodic at the note's period, and nothing like it a semitone away
+            auto corr = [&] (double f) {
+                int lag = (int) std::lround (hostRate / f);
+                double a = 0, z = 0;
+                for (size_t i = 0; i + (size_t) lag < out.size() / 2; ++i)
+                {
+                    a += out[i] * out[i + (size_t) lag];
+                    z += out[i] * out[i];
+                }
+                return z > 0 ? a / z : 0.0;
+            };
+            double rms = 0;
+            for (size_t i = 0; i < out.size() / 2; ++i) rms += out[i] * out[i];
+            rms = std::sqrt (rms / (double) (out.size() / 2));
+            double at = corr (hz (note)), off1 = corr (hz (note) * std::pow (2.0, 1.0 / 12));
+            bool ok = rms > 0.005 && at > 0.8 && at > off1 + 0.1;
+            heard += ok;
+            std::printf ("  ch%-2d SID %-2d note %d (%.1f Hz): rms %.3f, periodic %.2f (a semitone up %.2f) %s\n",
+                         ch, ch, note, hz (note), rms, at, off1, ok ? "ok" : "NOT HEARD");
+        }
+        CHECK (heard == sids);
+    }
+    std::string after;
+    REQUIRE (msid::getSidAddressing (hwHost.toStdString(), 80, "", after, error));
+    CHECK (msid::configValues (after, items) == msid::configValues (before, items));
+    std::printf ("C64U SID addressing afterwards: %s\n", after == before ? "as before" : "CHANGED");
+    CHECK (sidrestore::load (hwHost).empty());
+}
+
+// How a knob sweep (cutoff, every SID) delays notes with 6 vs 30 voices on a real C64U: the onset of
+// a note in the plugin's C64U audio, counted from the block that sent it, sweeping and not.
+TEST_CASE ("hardware: note delay during a knob sweep, 6 vs 30 voices", "[.hardware]")
+{
+    auto hwHost = juce::SystemStats::getEnvironmentVariable ("MSID_HW_HOST", {});
+    REQUIRE (hwHost.isNotEmpty());
+    for (auto voices : { "mapped", "30" })
+        for (bool sweep : { false, true })
+        {
+            SidBridgeProcessor proc;
+            const double hostRate = 48000.0;
+            const int block = 256;
+            proc.prepareToPlay (hostRate, block);
+            BridgeSettings s;
+            s.host = hwHost;
+            s.hearC64 = true;
+            s.voices = voices;
+            proc.bridge().setSettings (s);
+            REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+            auto* cutoff = proc.apvts.getParameter ("cutoff");
+            REQUIRE (cutoff != nullptr);
+            auto t0 = std::chrono::steady_clock::now();
+            int b = 0;
+            std::vector<float> out;
+            std::vector<size_t> sentAt;
+            int blocks = (int) (12.0 * hostRate / block);
+            double peakRate = 0;
+            for (int i = 0; i < blocks; ++i, ++b)
+            {
+                juce::AudioBuffer<float> buf (2, block);
+                juce::MidiBuffer mb;
+                int phase = i % (int) (0.6 * hostRate / block);
+                if (i > (int) (2.0 * hostRate / block) && i < blocks - (int) (0.5 * hostRate / block))   // after the stream has started
+                {
+                    if (phase == 0)
+                    {
+                        mb.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 110), 0);
+                        sentAt.push_back (out.size());
+                    }
+                    else if (phase == (int) (0.15 * hostRate / block))
+                        mb.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+                    if (sweep)
+                        cutoff->setValueNotifyingHost (0.5f + 0.4f * (float) std::sin (i * 0.05));
+                }
+                proc.processBlock (buf, mb);
+                for (int k = 0; k < block; ++k)
+                    out.push_back (std::abs (buf.getSample (0, k)) + std::abs (buf.getSample (1, k)));
+                std::this_thread::sleep_until (t0 + std::chrono::microseconds ((long long) ((double) (b + 1) * block * 1e6 / hostRate)));
+                if (i % 8 == 0)
+                {
+                    pump (1);
+                    peakRate = std::max (peakRate, proc.bridge().status().writesPerSec);
+                }
+            }
+            std::vector<double> delays;
+            for (auto at : sentAt)
+                for (size_t k = at; k < out.size() && k < at + (size_t) (0.4 * hostRate); ++k)
+                    if (out[k] > 0.05)
+                    {
+                        delays.push_back ((double) (k - at) / hostRate * 1000.0);
+                        break;
+                    }
+            std::sort (delays.begin(), delays.end());
+            auto pct = [&] (double p) { return delays.empty() ? -1.0 : delays[(size_t) (p * (double) (delays.size() - 1))]; };
+            std::printf ("voices %-6s sweep %-3s: %zu/%zu notes heard, delay median %.1f ms, max %.1f ms; writes/s up to %.0f\n",
+                         voices, sweep ? "yes" : "no", delays.size(), sentAt.size(), pct (0.5), pct (1.0), peakRate);
+            CHECK (delays.size() == sentAt.size());
+        }
+}
+
+namespace {
+void setParam (SidBridgeProcessor& proc, const juce::String& id, float plain)
+{
+    auto* prm = proc.apvts.getParameter (id);
+    REQUIRE (prm != nullptr);
+    prm->setValueNotifyingHost (prm->convertTo0to1 (plain));
+}
+
+void playNote (SidBridgeProcessor& proc, int note, bool on = true)
+{
+    juce::AudioBuffer<float> buf (2, 64);
+    juce::MidiBuffer mb;
+    mb.addEvent (on ? juce::MidiMessage::noteOn (1, note, (juce::uint8) 100) : juce::MidiMessage::noteOff (1, note), 0);
+    proc.processBlock (buf, mb);
+}
+
+int freqAt (FakeC64U& fake, int base, int voice) { return fake.at (base + 7 * voice) | fake.at (base + 7 * voice + 1) << 8; }
+} // namespace
+
+TEST_CASE ("Effects: the panel's parameters play the C64U's 8 SIDs as layers and echo", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "poly", "24");
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsAvailable; }));
+    CHECK (proc.bridge().status().effectsInfo == "8 SIDs, 24 notes");
+
+    setParam (proc, "fx_layers", 2);
+    setParam (proc, "fx_layer2_transpose", 12);
+    setParam (proc, "fx_echo_repeats", 1);
+    const juce::String dot (juce::CharPointer_UTF8 (" \xc2\xb7 "));
+    auto info = "Layer 1: 4 SIDs, 12 notes" + dot + "Layer 2: 3 SIDs, 9 notes" + dot + "echo: 1 SID, 3 notes each";
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsInfo == info; }));
+    auto st = proc.bridge().status();
+    CHECK (st.voices[0].group == "Layer 1");
+    CHECK (st.voices[12].group == "Layer 2");
+    CHECK (st.voices[21].group == "Echo 1");
+
+    playNote (proc, 60);
+    // layer 1 on the first SID, layer 2 an octave up on its first ($D480), and the echo later ($D4E0)
+    CHECK (waitFor ([&] { return (fake.at (0xD404) & 1) && freqAt (fake, 0xD400, 0) == msid::noteToSid (60); }));
+    CHECK (waitFor ([&] { return (fake.at (0xD484) & 1) && freqAt (fake, 0xD480, 0) == msid::noteToSid (72); }));
+    CHECK (waitFor ([&] { return (fake.at (0xD4E4) & 1) && freqAt (fake, 0xD4E0, 0) == msid::noteToSid (60); }, 3000));
+    CHECK (fake.at (0xD4F8) % 16 == 8);   // the echo's volume: half of 15
+    playNote (proc, 60, false);
+    CHECK (waitFor ([&] { return (fake.at (0xD4E4) & 1) == 0; }, 3000));
+
+    // back to no effects: one part on every SID again
+    setParam (proc, "fx_layers", 1);
+    setParam (proc, "fx_echo_repeats", 0);
+    CHECK (waitFor ([&] { return proc.bridge().status().effectsInfo == "8 SIDs, 24 notes"; }));
+}
+
+TEST_CASE ("Effects: echo off with unison on: the tiles lose their Echo headings", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "poly", "24");
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsAvailable; }));
+    setParam (proc, "fx_unison_voices", 3);
+    setParam (proc, "fx_echo_repeats", 2);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().voices.back().group == "Echo 2"; }));
+    setParam (proc, "fx_echo_repeats", 0);
+    CHECK (waitFor ([&] {
+        auto st = proc.bridge().status();
+        return std::all_of (st.voices.begin(), st.voices.end(), [] (const VoiceView& v) { return v.group.isEmpty(); });
+    }));
+}
+
+TEST_CASE ("Effects: a change of layers and the note after it in one block: the note plays", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "poly", "24");
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsAvailable; }));
+    for (int round = 0; round < 5; ++round)
+    {
+        setParam (proc, "fx_layers", round % 2 == 0 ? 2.0f : 1.0f);   // releases what sounds ...
+        playNote (proc, 60);                                          // ... but not this
+        pump (150);
+        CHECK ((fake.at (0xD404) & 1) == 1);
+        playNote (proc, 60, false);
+        pump (50);
+    }
+}
+
+TEST_CASE ("voice tiles: a new heading alone repaints them", "[plugin]")
+{
+    ui::VoiceStrip strip;
+    strip.setVoices ({ { "SID 1 \xc2\xb7 1", "C4", true, "Echo 1" } });
+    strip.setVoices ({ { "SID 1 \xc2\xb7 1", "C4", true, {} } });   // echo off: the same note, no heading
+    REQUIRE (strip.shown().size() == 1);
+    CHECK (strip.shown()[0].group.isEmpty());
+}
+
+TEST_CASE ("a reconnect (Voices) keeps the preset that was chosen", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake);
+    proc.setCurrentProgram (3);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().presetName == "Soft Pad"; }));
+    auto s = proc.bridge().getSettings();
+    s.voices = "24";
+    proc.bridge().setSettings (s);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().sidAddresses.contains ("$D4E0"); }, 5000));
+    pump (200);
+    CHECK (proc.bridge().status().presetName == "Soft Pad");
+    // a knob turned after the preset keeps its name, as it does without a reconnect
+    setParam (proc, "cutoff", 300);
+    pump (200);
+    s.voices = "mapped";
+    proc.bridge().setSettings (s);
+    REQUIRE (waitFor ([&] { return ! proc.bridge().status().sidAddresses.contains ("$D4E0"); }, 5000));
+    pump (200);
+    CHECK (proc.bridge().status().presetName == "Soft Pad");
+}
+
+TEST_CASE ("Effects: no panel with the C64U's own two SIDs", "[plugin]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake);
+    setParam (proc, "fx_layers", 3);   // kept, not used
+    pump (200);
+    auto st = proc.bridge().status();
+    CHECK_FALSE (st.effectsAvailable);
+    CHECK (st.effectsInfo.isEmpty());
+    CHECK (st.voices.size() == 6);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* editor = dynamic_cast<SidBridgeEditor*> (ed.get());
+    REQUIRE (editor != nullptr);
+    editor->showTab (SidBridgeEditor::Tab::play);
+    pump (200);
+    auto* button = findById (*ed, "effects");
+    REQUIRE (button != nullptr);
+    CHECK_FALSE (button->isVisible());
+}
+
+TEST_CASE ("Effects snapshot: 24 voices, two layers and an echo", "[.snapshot]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "poly", "24");
+    proc.setCurrentProgram (4);   // the README shot: a filtered preset, so the sweep has something to open
+    REQUIRE (waitFor ([&] { return proc.bridge().status().presetName == "Resonant Sweep"; }));
+    setParam (proc, "fx_layers", 2);
+    setParam (proc, "fx_layer2_transpose", 12);
+    setParam (proc, "fx_layer2_level", 70);
+    setParam (proc, "fx_echo_repeats", 1);
+    setParam (proc, "fx_unison_voices", 2);
+    setParam (proc, "fx_drift", 30);
+    setParam (proc, "fx_filter_env", 1);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsInfo.contains ("Layer 2"); }));
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* editor = dynamic_cast<SidBridgeEditor*> (ed.get());
+    REQUIRE (editor != nullptr);
+    editor->showTab (SidBridgeEditor::Tab::play);
+    for (int n : { 48, 52, 55 })
+        playNote (proc, n);
+    pump (300);
+    auto* button = dynamic_cast<juce::Button*> (findById (*ed, "effects"));
+    REQUIRE (button != nullptr);
+    REQUIRE (waitFor ([&] { pump (20); return button->isVisible(); }));
+    button->onClick();
+    auto shoot = [&] (const juce::String& path) {
+        pump (400);
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+        juce::File out (path);
+        out.deleteFile();
+        juce::FileOutputStream os (out);
+        REQUIRE (juce::PNGImageFormat().writeImageToStream (img, os));
+    };
+    auto base = juce::SystemStats::getEnvironmentVariable ("MSID_SNAPSHOT", "/tmp/sidwire.png");
+    shoot (base.replace (".png", "-effects.png"));
+    button->onClick();
+    shoot (base.replace (".png", "-effects-closed.png"));
+}
+
+// The effects on a real C64U (Voices 24), heard in the plugin's C64U audio:
+//   layers  a layer an octave up adds the 2nd harmonic a 50% pulse hasn't got
+//   echo    repeats come a 1/8 apart (120 BPM: 250 ms), each quieter
+//   sweep   a note starts brighter than it ends (harmonic centroid)
+//   unison  3 detuned voices beat (the level wobbles), one voice doesn't
+TEST_CASE ("hardware: effects on the C64U", "[.hardware]")
+{
+    auto hwHost = juce::SystemStats::getEnvironmentVariable ("MSID_HW_HOST", {});
+    REQUIRE (hwHost.isNotEmpty());
+    SidBridgeProcessor proc;
+    const double rate = 48000.0;
+    const int block = 256;
+    proc.prepareToPlay (rate, block);
+    BridgeSettings s;
+    s.host = hwHost;
+    s.hearC64 = true;
+    s.voices = "24";
+    proc.bridge().setSettings (s);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsAvailable; }, 4000));
+
+    auto t0 = std::chrono::steady_clock::now();
+    long long b = 0;
+    std::vector<float> out;
+    // plays for `seconds`, the MIDI at the start; returns where the capture starts
+    auto run = [&] (double seconds, std::vector<juce::MidiMessage> midi = {}) {
+        size_t start = out.size();
+        int n = (int) (seconds * rate / block);
+        for (int i = 0; i < n; ++i, ++b)
+        {
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer mb;
+            if (i == 0)
+                for (auto& m : midi)
+                    mb.addEvent (m, 0);
+            proc.processBlock (buf, mb);
+            for (int k = 0; k < block; ++k)
+                out.push_back (buf.getSample (0, k) + buf.getSample (1, k));
+            std::this_thread::sleep_until (t0 + std::chrono::microseconds ((long long) ((double) (b + 1) * block * 1e6 / rate)));
+            if (i % 8 == 0)
+                pump (1);
+        }
+        return start;
+    };
+    auto onset = [&] (size_t from) {
+        for (size_t k = from; k < out.size(); ++k)
+            if (std::abs (out[k]) > 0.02f)
+                return k;
+        return out.size();
+    };
+    auto rms = [&] (size_t a, double seconds) {
+        size_t n = (size_t) (seconds * rate);
+        double sum = 0;
+        for (size_t k = a; k < a + n && k < out.size(); ++k)
+            sum += out[k] * out[k];
+        return std::sqrt (sum / (double) n);
+    };
+    auto mag = [&] (size_t a, double seconds, double f) {   // Goertzel, Hann window
+        size_t n = (size_t) (seconds * rate);
+        double w = 2 * juce::MathConstants<double>::pi * f / rate, c = 2 * std::cos (w), s1 = 0, s2 = 0;
+        for (size_t k = 0; k < n && a + k < out.size(); ++k)
+        {
+            double hann = 0.5 - 0.5 * std::cos (2 * juce::MathConstants<double>::pi * (double) k / (double) n);
+            double s0 = out[a + k] * hann + c * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        return std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2);
+    };
+    auto hz = [] (int note) { return 440.0 * std::pow (2.0, (note - 69) / 12.0); };
+    auto on = [] (int n) { return juce::MidiMessage::noteOn (1, n, (juce::uint8) 110); };
+    auto off = [] (int n) { return juce::MidiMessage::noteOff (1, n); };
+    run (1.5);   // the stream starts
+
+    // layers
+    auto secondHarmonic = [&] {
+        auto at = onset (run (1.0, { on (48) }));
+        run (0.5, { off (48) });
+        return mag (at + (size_t) (0.2 * rate), 0.5, hz (60)) / mag (at + (size_t) (0.2 * rate), 0.5, hz (48));
+    };
+    double plain = secondHarmonic();
+    setParam (proc, "fx_layers", 2);
+    setParam (proc, "fx_layer2_transpose", 12);
+    run (0.3);
+    double layered = secondHarmonic();
+    std::printf ("layers: 2nd harmonic / fundamental %.3f alone, %.3f with a layer an octave up\n", plain, layered);
+    CHECK (layered > plain * 4);
+    setParam (proc, "fx_layers", 1);
+
+    // echo
+    setParam (proc, "fx_echo_repeats", 2);
+    setParam (proc, "fx_echo_feedback", 50);
+    run (0.3);
+    auto e0 = onset (run (0.1, { on (60) }));
+    run (1.1, { off (60) });
+    double l0 = rms (e0, 0.08), l1 = rms (e0 + (size_t) (0.25 * rate), 0.08), l2 = rms (e0 + (size_t) (0.5 * rate), 0.08),
+           gap = rms (e0 + (size_t) (0.17 * rate), 0.05), after = rms (e0 + (size_t) (0.85 * rate), 0.1);
+    std::printf ("echo: note %.4f, gap %.4f, repeat 1 %.4f, repeat 2 %.4f, after %.4f\n", l0, gap, l1, l2, after);
+    CHECK (l1 > gap * 2);
+    CHECK (l2 > after * 2);
+    CHECK (l1 < l0);
+    CHECK (l2 < l1);
+    setParam (proc, "fx_echo_repeats", 0);
+
+    // filter sweep: a saw through a low lowpass, opened by each note
+    setParam (proc, "waveform", 1.0f);      // saw
+    setParam (proc, "filter_mode", 1.0f);   // lp
+    setParam (proc, "cutoff", 40.0f);
+    auto centroid = [&] (size_t a) {
+        double num = 0, den = 0;
+        for (int k = 1; k <= 24; ++k)
+        {
+            double m = mag (a, 0.1, hz (48) * k);
+            num += k * m;
+            den += m;
+        }
+        return num / den;
+    };
+    setParam (proc, "fx_filter_env", 1);
+    setParam (proc, "fx_env_amount", 80);
+    setParam (proc, "fx_env_decay", 500);
+    run (0.3);
+    auto f0 = onset (run (1.2, { on (48) }));
+    run (0.5, { off (48) });
+    double early = centroid (f0 + (size_t) (0.02 * rate)), late = centroid (f0 + (size_t) (0.9 * rate));
+    std::printf ("sweep: harmonic centroid %.2f at the start, %.2f after 0.9 s\n", early, late);
+    CHECK (early > late * 1.3);
+    setParam (proc, "fx_filter_env", 0);
+    setParam (proc, "waveform", 2.0f);      // pulse
+    setParam (proc, "filter_mode", 0.0f);   // off
+
+    // unison
+    auto wobble = [&] {
+        auto a = onset (run (1.2, { on (72) }));
+        run (0.4, { off (72) });
+        std::vector<double> env;
+        for (double t = 0.2; t < 1.0; t += 0.01)
+            env.push_back (rms (a + (size_t) (t * rate), 0.01));
+        auto [lo, hi] = std::minmax_element (env.begin(), env.end());
+        double mean = std::accumulate (env.begin(), env.end(), 0.0) / (double) env.size();
+        return (*hi - *lo) / mean;
+    };
+    double one = wobble();
+    setParam (proc, "fx_unison_voices", 3);
+    setParam (proc, "fx_unison_spread", 30);
+    run (0.3);
+    double three = wobble();
+    std::printf ("unison: level wobble %.2f with one voice, %.2f with three\n", one, three);
+    CHECK (three > one * 3);
+    setParam (proc, "fx_unison_voices", 1);
+}
+
+// The Unison voice mode with 6, 24 and 30 voices on a real C64U: one held note, then separate
+// notes. Prints onset delay, level, clipping; MSID_WAV_DIR keeps the audio.
+TEST_CASE ("hardware: unison voice mode with many SIDs", "[.hardware]")
+{
+    auto hwHost = juce::SystemStats::getEnvironmentVariable ("MSID_HW_HOST", {});
+    REQUIRE (hwHost.isNotEmpty());
+    for (auto voices : { "mapped", "24", "30" })
+    {
+        SidBridgeProcessor proc;
+        const double rate = 48000.0;
+        const int block = 256;
+        proc.prepareToPlay (rate, block);
+        BridgeSettings s;
+        s.host = hwHost;
+        s.hearC64 = true;
+        s.voices = voices;
+        proc.bridge().setSettings (s);
+        REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+        setParam (proc, "voice_mode", 2.0f);   // unison
+        if (auto v = juce::SystemStats::getEnvironmentVariable ("MSID_VOLUME", {}); v.isNotEmpty())
+            setParam (proc, "volume", v.getFloatValue());
+        auto t0 = std::chrono::steady_clock::now();
+        long long b = 0;
+        std::vector<float> left, right;
+        std::vector<size_t> sent;
+        double peakRate = 0;
+        auto run = [&] (double seconds, std::vector<juce::MidiMessage> midi = {}) {
+            int n = (int) (seconds * rate / block);
+            for (int i = 0; i < n; ++i, ++b)
+            {
+                juce::AudioBuffer<float> buf (2, block);
+                juce::MidiBuffer mb;
+                if (i == 0 && ! midi.empty())
+                {
+                    for (auto& m : midi)
+                        mb.addEvent (m, 0);
+                    if (midi.back().isNoteOn())
+                        sent.push_back (left.size());
+                }
+                proc.processBlock (buf, mb);
+                for (int k = 0; k < block; ++k)
+                {
+                    left.push_back (buf.getSample (0, k));
+                    right.push_back (buf.getSample (1, k));
+                }
+                std::this_thread::sleep_until (t0 + std::chrono::microseconds ((long long) ((double) (b + 1) * block * 1e6 / rate)));
+                if (i % 8 == 0)
+                {
+                    pump (1);
+                    peakRate = std::max (peakRate, proc.bridge().status().writesPerSec);
+                }
+            }
+        };
+        run (2.0);   // the stream starts
+        left.clear(); right.clear(); sent.clear();
+        run (1.5, { juce::MidiMessage::noteOn (1, 48, (juce::uint8) 110) });
+        run (0.6, { juce::MidiMessage::noteOff (1, 48) });
+        for (int note : { 48, 52, 55, 60, 55, 52, 48, 43 })   // separate notes: each retriggers every voice
+        {
+            run (0.15, { juce::MidiMessage::noteOn (1, note, (juce::uint8) 110) });
+            run (0.15, { juce::MidiMessage::noteOff (1, note) });
+        }
+        run (0.8);
+        std::vector<double> delays;
+        for (auto at : sent)
+            for (size_t k = at; k < left.size() && k < at + (size_t) (0.3 * rate); ++k)
+                if (std::abs (left[k]) + std::abs (right[k]) > 0.05)
+                {
+                    delays.push_back ((double) (k - at) / rate * 1000.0);
+                    break;
+                }
+        float peak = 0;
+        size_t clipped = 0;
+        double sum = 0;
+        for (size_t k = 0; k < left.size(); ++k)
+        {
+            float m = std::max (std::abs (left[k]), std::abs (right[k]));
+            peak = std::max (peak, m);
+            clipped += m > 0.98f;
+            sum += left[k] * left[k];
+        }
+        std::printf ("voices %-6s %s\n  notes heard %zu/%zu, delays ms:", voices, proc.bridge().status().sids.toRawUTF8(), delays.size(), sent.size());
+        for (auto d : delays)
+            std::printf (" %.0f", d);
+        std::printf ("\n  peak %.3f, clipped samples %zu, rms %.3f, writes/s up to %.0f, errors %d\n",
+                     peak, clipped, std::sqrt (sum / (double) left.size()), peakRate, proc.bridge().status().errors);
+        if (auto dir = juce::SystemStats::getEnvironmentVariable ("MSID_WAV_DIR", {}); dir.isNotEmpty())
+        {
+            juce::File f (dir + "/unison-" + juce::String (voices) + ".wav");
+            f.deleteFile();
+            juce::AudioBuffer<float> all (2, (int) left.size());
+            all.copyFrom (0, 0, left.data(), (int) left.size());
+            all.copyFrom (1, 0, right.data(), (int) right.size());
+            std::unique_ptr<juce::OutputStream> os = std::make_unique<juce::FileOutputStream> (f);
+            auto w = juce::WavAudioFormat().createWriterFor (
+                os, juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (2).withBitsPerSample (16));
+            REQUIRE (w != nullptr);
+            w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        }
+    }
+}
+
+// Connect at 30 voices, switch to As mapped and back, quit: with the C64U's stream recorded from
+// outside (listen.py), as the plugin can't hear its own connect. Prints when each step happened.
+//   .venv/bin/python listen.py --seconds 14 --out x.wav & sidbridge-tests "hardware: Voices switch*"
+TEST_CASE ("hardware: Voices switch, for an outside recording", "[.hardware]")
+{
+    auto hwHost = juce::SystemStats::getEnvironmentVariable ("MSID_HW_HOST", {});
+    REQUIRE (hwHost.isNotEmpty());
+    auto t0 = juce::Time::getMillisecondCounterHiRes();
+    auto stamp = [&] (const char* what) { std::printf ("%7.2f s  %s\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, what); };
+    {
+        SidBridgeProcessor proc;
+        BridgeSettings s;
+        s.host = hwHost;
+        s.voices = "30";
+        stamp ("connect at 30 voices");
+        proc.bridge().setSettings (s);
+        REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+        stamp ("connected");
+        pump (2500);
+        s.voices = "mapped";
+        stamp ("switch to As mapped");
+        proc.bridge().setSettings (s);
+        pump (2500);
+        s.voices = "30";
+        stamp ("switch to 30 voices");
+        proc.bridge().setSettings (s);
+        REQUIRE (waitFor ([&] { return proc.bridge().status().sidAddresses.contains ("$D560"); }, 8000));
+        pump (2500);
+        stamp ("quit");
+    }
+    stamp ("gone");
+}
+
+// With 30 voices a change of the filter mode / volume register ($18) on every SID at once added up
+// to a full-scale thump: preset changes (LP -> HP -> off), effects changes, Silence and the first
+// note after it. One SID's step peaks at about 0.28 on the C64U stream; none of these may go past
+// about that, and a note after Silence must sound like the one before it.
+TEST_CASE ("hardware: no thumps at 30 voices", "[.hardware]")
+{
+    auto hwHost = juce::SystemStats::getEnvironmentVariable ("MSID_HW_HOST", {});
+    REQUIRE (hwHost.isNotEmpty());
+    SidBridgeProcessor proc;
+    const double rate = 48000.0;
+    const int block = 256;
+    proc.prepareToPlay (rate, block);
+    BridgeSettings s;
+    s.host = hwHost;
+    s.hearC64 = true;
+    s.voices = "30";
+    proc.bridge().setSettings (s);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+    REQUIRE (waitFor ([&] { return proc.bridge().status().effectsAvailable; }, 4000));
+    auto t0 = std::chrono::steady_clock::now();
+    long long b = 0;
+    std::vector<float> out;
+    auto run = [&] (double seconds, std::vector<juce::MidiMessage> midi = {}) {
+        size_t start = out.size();
+        int n = (int) (seconds * rate / block);
+        for (int i = 0; i < n; ++i, ++b)
+        {
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer mb;
+            if (i == 0)
+                for (auto& m : midi)
+                    mb.addEvent (m, 0);
+            proc.processBlock (buf, mb);
+            for (int k = 0; k < block; ++k)
+                out.push_back (std::max (std::abs (buf.getSample (0, k)), std::abs (buf.getSample (1, k))));
+            std::this_thread::sleep_until (t0 + std::chrono::microseconds ((long long) ((double) (b + 1) * block * 1e6 / rate)));
+            if (i % 8 == 0)
+                pump (1);
+        }
+        return start;
+    };
+    auto peak = [&] (size_t from) { return *std::max_element (out.begin() + (long) from, out.end()); };
+    run (2.5);   // the stream starts, the SIDs come up
+    struct Event { std::string what; float peak; bool idle; };
+    std::vector<Event> events;
+    auto idleEvent = [&] (const std::string& what, std::function<void()> act) {
+        act();
+        events.push_back ({ what, peak (run (0.8)), true });
+    };
+    for (int program : { 5, 6, 7, 0 })   // Pluck (LP), Noise Drum (HP), Organ (no filter), Square Lead (LP)
+        idleEvent ("preset " + std::to_string (program), [&] { proc.setCurrentProgram (program); });
+    idleEvent ("echo 3", [&] { setParam (proc, "fx_echo_repeats", 3); });
+    idleEvent ("echo off, unison 3", [&] { setParam (proc, "fx_echo_repeats", 0); setParam (proc, "fx_unison_voices", 3); });
+    auto a = run (0.6, { juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) });
+    float before = peak (a);
+    run (2.0, { juce::MidiMessage::noteOff (1, 60) });
+    events.push_back ({ "a note", before, false });
+    idleEvent ("Silence", [&] { proc.bridge().panic(); });
+    auto c = run (0.6, { juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) });
+    float after = peak (c);
+    run (1.0, { juce::MidiMessage::noteOff (1, 60) });
+    events.push_back ({ "the note after Silence", after, false });
+    // under a held chord (3 SIDs sounding, unison): those SIDs take the new mode one at a time
+    proc.setCurrentProgram (0);
+    run (0.8);
+    auto h = run (0.8, { juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100),
+                         juce::MidiMessage::noteOn (1, 55, (juce::uint8) 100) });
+    float chord = peak (h);
+    proc.setCurrentProgram (7);   // Organ: no filter
+    float changed = peak (run (0.8));
+    run (1.0, { juce::MidiMessage::noteOff (1, 48), juce::MidiMessage::noteOff (1, 52), juce::MidiMessage::noteOff (1, 55) });
+    auto o = run (0.8, { juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100),
+                         juce::MidiMessage::noteOn (1, 55, (juce::uint8) 100) });
+    float organ = peak (o);   // the chord in the new sound, played afresh
+    run (1.0, { juce::MidiMessage::noteOff (1, 48), juce::MidiMessage::noteOff (1, 52), juce::MidiMessage::noteOff (1, 55) });
+    events.push_back ({ "a held chord", chord, false });
+    events.push_back ({ "a preset under it", changed, false });
+    events.push_back ({ "that preset's chord", organ, false });
+    for (auto& e : events)
+        std::printf ("  %-24s peak %.3f\n", e.what.c_str(), e.peak);
+    for (auto& e : events)
+        if (e.idle)
+        {
+            INFO (e.what);
+            CHECK (e.peak < 0.35f);
+        }
+    CHECK (after < before * 1.5f + 0.05f);
+    CHECK (after > before * 0.5f);
+    CHECK (changed < std::max (chord, organ) + 0.3f);
+}
+
+TEST_CASE ("Setup snapshot: More settings closed and open", "[.snapshot]")
+{
+    FakeC64U fake;
+    SidBridgeProcessor proc;
+    connectTo (proc, fake, "auto", "poly", "24");   // the README shot: Voices in use
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* editor = dynamic_cast<SidBridgeEditor*> (ed.get());
+    REQUIRE (editor != nullptr);
+    editor->showTab (SidBridgeEditor::Tab::setup);
+    auto shoot = [&] (const juce::String& path) {
+        pump (300);
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+        juce::File out (path);
+        out.deleteFile();
+        juce::FileOutputStream os (out);
+        REQUIRE (juce::PNGImageFormat().writeImageToStream (img, os));
+    };
+    auto base = juce::SystemStats::getEnvironmentVariable ("MSID_SNAPSHOT", "/tmp/sidwire.png");
+    shoot (base.replace (".png", "-setup-closed.png"));
+    auto* more = dynamic_cast<juce::Button*> (findById (*ed, "more"));
+    REQUIRE (more != nullptr);
+    more->onClick();
+    shoot (base.replace (".png", "-setup-open.png"));
 }

@@ -206,6 +206,18 @@ PlayPage::PlayPage (SidBridgeProcessor& p) : proc (p), typingOn (p.bridge().isSt
     goSetup.getProperties().set ("border", (int) selBorder.getARGB());
     goSetup.setColour (juce::TextButton::buttonColourId, selBg);
     goSetup.setColour (juce::TextButton::textColourOffId, selText);
+    fxButton.setComponentID ("effects");
+    fxButton.setTooltip ("Effects for many SIDs: layers, echo, unison and drift, a filter sweep per note");
+    fxButton.onClick = [this] {
+        effectsOpen = ! effectsOpen;
+        effects.setVisible (effectsOpen && fxButton.isVisible());
+        if (effects.isVisible())
+            effects.toFront (false);
+        fxButton.setSelected (effects.isVisible());
+    };
+    addChildComponent (fxButton);
+    effects.setComponentID ("effects-panel");
+    addChildComponent (effects);
     addChildComponent (goSetup);
     fillPresets();
 }
@@ -463,11 +475,13 @@ void PlayPage::refresh (const BridgeStatus& st, bool setupDone)
     for (auto& v : st.voices)
     {
         static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-        juce::String note = v.note < 0 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x80\x94"))
-                                       : juce::String (names[v.note % 12]) + juce::String (v.note / 12 - 1);
-        vs.push_back ({ "SID " + juce::String (sidIndex[v.base]) + kDot + juce::String (v.voice + 1), note, v.gated });
+        int shown = v.pitch >= 0 ? v.pitch : v.note;   // what it sounds: a layer's transpose, a stack's interval
+        juce::String note = shown < 0 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x80\x94"))
+                                      : juce::String (names[shown % 12]) + juce::String (shown / 12 - 1);
+        vs.push_back ({ "SID " + juce::String (sidIndex[v.base]) + kDot + juce::String (v.voice + 1), note, v.gated, v.group });
     }
     voices.setVoices (std::move (vs));
+    sidCount = (int) sidIndex.size();
 
     // the keyboard
     std::bitset<128> sounding;
@@ -520,7 +534,9 @@ void PlayPage::refresh (const BridgeStatus& st, bool setupDone)
     {
         static const char* modeNames[] = { "Poly", "Mono", "Unison", "Octave", "Fifth", "Chord", "Arp" };
         line = juce::String (modeNames[juce::jlimit (0, 6, choice ("voice_mode"))])
-             + (st.layout == "split" ? kDot + "split ch1 / ch2" : juce::String())
+             + (st.layout != "split" ? juce::String()
+                : sidCount > 2      ? kDot + "split ch1" + juce::String (juce::CharPointer_UTF8 ("\xe2\x80\x93")) + juce::String (sidCount)
+                                    : kDot + "split ch1 / ch2")
              + kDot + juce::String ((int) st.voices.size()) + " voices" + kDot + st.profileName;
     }
     info.setText (line, juce::dontSendNotification);
@@ -533,6 +549,24 @@ void PlayPage::refresh (const BridgeStatus& st, bool setupDone)
         if (button == "Cancel") proc.bridge().cancelLearn();
         else if (onGoToSetup) onGoToSetup();
     };
+
+    // effects: with 8 SIDs or more in poly layout (Voices 24 / 30)
+    bool fxAvailable = connected && st.effectsAvailable;
+    if (fxAvailable != fxButton.isVisible())
+    {
+        fxButton.setVisible (fxAvailable);
+        relayout = true;
+    }
+    bool fxShown = fxAvailable && effectsOpen;
+    if (fxShown != effects.isVisible())
+    {
+        effects.setVisible (fxShown);
+        if (fxShown)
+            effects.toFront (false);
+    }
+    fxButton.setSelected (fxShown);
+    if (fxShown)
+        effects.refresh (st);
 
     bool overlay = ! setupDone && ! connected;
     if (overlay != showOverlay)
@@ -574,6 +608,11 @@ void PlayPage::resized()
     bar.removeFromLeft (8);
     nextPreset.setBounds (bar.removeFromLeft (36).withSizeKeepingCentre (36, 36));
     bar.removeFromLeft (16);
+    if (fxButton.isVisible())
+    {
+        fxButton.setBounds (bar.removeFromRight (96).withSizeKeepingCentre (96, 34));
+        bar.removeFromRight (8);
+    }
     if (bannerButton.isVisible())
     {
         bannerButton.setBounds (bar.removeFromRight (80).withSizeKeepingCentre (80, 30));
@@ -605,6 +644,7 @@ void PlayPage::resized()
     out.setBounds (row.removeFromRight (190));   // wide enough for Off / Sustain / Volume
     row.removeFromRight (12);
     env.setBounds (row);
+    effects.setBounds (osc.getBounds().getUnion (out.getBounds()));
 
     auto knobH = [] (int d) { return d + 66; };
     auto k = [this] (Param p) -> ui::Knob& { return *knobs[(size_t) p]; };

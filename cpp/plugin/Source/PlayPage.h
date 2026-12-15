@@ -2,6 +2,7 @@
 // the voices, the keyboard. Right-click a knob, filter / waveform button, preset arrow or Silence for MIDI learn.
 #pragma once
 
+#include "EffectsPanel.h"
 #include "Keyboard.h"
 #include "PluginProcessor.h"
 #include "Ui.h"
@@ -59,6 +60,12 @@ private:
     ui::Segmented velocity { { "Off", "Sustain", "Volume" } };
     juce::Slider amount;
     ui::VoiceStrip voices;
+    int sidCount = 0;   // SIDs in use (from the voices)
+
+    // effects (8 SIDs or more): a panel over the sound cards, opened by a button in the preset bar
+    ui::Chip fxButton { "Effects" };
+    EffectsPanel effects { proc };
+    bool effectsOpen = false;
 
     // the keyboard row
     juce::MidiKeyboardState keyState;   // before the keyboard, which listens to it

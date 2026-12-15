@@ -2,12 +2,15 @@
 
 #include "msid/Net.h"
 
+#include <cctype>
 #include <cstdlib>
 
 namespace msid {
 
-int httpGet (const std::string& host, int port, const std::string& password, const std::string& path,
-             std::string& body)
+namespace {
+
+int request (const char* method, const std::string& host, int port, const std::string& password,
+             const std::string& path, std::string& body)
 {
     sockaddr_in addr;
     if (! net::resolve (host, port, addr))
@@ -21,9 +24,11 @@ int httpGet (const std::string& host, int port, const std::string& password, con
         net::close (s);
         return 0;
     }
-    std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n";
+    std::string req = std::string (method) + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\n";
     if (! password.empty())
         req += "X-Password: " + password + "\r\n";
+    if (std::string (method) != "GET")
+        req += "Content-Length: 0\r\n";
     req += "Connection: close\r\n\r\n";
     net::send (s, req.data(), req.size());
     std::string resp;
@@ -36,6 +41,38 @@ int httpGet (const std::string& host, int port, const std::string& password, con
     auto hdrEnd = resp.find ("\r\n\r\n");
     body = hdrEnd == std::string::npos ? std::string() : resp.substr (hdrEnd + 4);
     return std::atoi (resp.substr (9, 3).c_str());
+}
+
+} // namespace
+
+int httpGet (const std::string& host, int port, const std::string& password, const std::string& path,
+             std::string& body)
+{
+    return request ("GET", host, port, password, path, body);
+}
+
+int httpPut (const std::string& host, int port, const std::string& password, const std::string& path,
+             std::string& body)
+{
+    return request ("PUT", host, port, password, path, body);
+}
+
+std::string urlEncode (const std::string& s)
+{
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s)
+    {
+        if (std::isalnum (c) || c == '-' || c == '_' || c == '.' || c == '~')
+            out += (char) c;
+        else
+        {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out;
 }
 
 std::string jsonString (const std::string& body, const std::string& key)

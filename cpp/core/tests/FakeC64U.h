@@ -53,12 +53,28 @@ public:
     // a test changes them (set before connecting; a missing category gets the plain reply)
     std::map<std::string, std::string> configs {
         { "SID%20Addressing", "{ \"SID Addressing\" : { \"SID Socket 1 Address\" : \"$D400\", \"SID Socket 2 Address\" : \"$D420\", "
-                              "\"UltiSID 1 Address\" : \"Unmapped\", \"UltiSID 2 Address\" : \"Unmapped\" }, \"errors\" : [  ] }" },
+                              "\"UltiSID 1 Address\" : \"Unmapped\", \"UltiSID 2 Address\" : \"Unmapped\", "
+                              "\"UltiSID Range Split\" : \"Off\" }, \"errors\" : [  ] }" },
         { "SID%20Sockets%20Configuration", "{ \"SID Sockets Configuration\" : { \"SID Socket 1\" : \"Enabled\", \"SID Socket 2\" : \"Enabled\", "
                                            "\"SID Detected Socket 1\" : \"6581\", \"SID Detected Socket 2\" : \"6581\" }, \"errors\" : [  ] }" },
     };
     std::map<int, uint8_t> mem;
     std::mutex m;
+    // PUT /v1/configs/<category>/<item>?value=<value> changes the item in configs (decoded); an
+    // item named in refuseItem (with refuseValue, or any value) is answered with an error and left as it was
+    std::vector<std::pair<std::string, std::string>> configPuts;
+    std::string refuseItem, refuseValue;
+
+    std::string config (const std::string& category, const std::string& item)
+    {
+        std::lock_guard g (m);
+        auto& reply = configs[category];
+        auto k = reply.find ("\"" + item + "\" : \"");
+        if (k == std::string::npos)
+            return {};
+        auto v = k + item.size() + 6;
+        return reply.substr (v, reply.find ('"', v) - v);
+    }
 
     uint8_t at (int addr) { std::lock_guard g (m); auto it = mem.find (addr); return it == mem.end() ? 0 : it->second; }
 
@@ -121,6 +137,29 @@ private:
                 if (auto it = configs.find (cat); it != configs.end())
                     reply = it->second;
             }
+            else if (status == 200 && line.rfind ("PUT /v1/configs/", 0) == 0)
+            {
+                auto path = line.substr (16, line.find (' ', 16) - 16);
+                auto slash = path.find ('/'), qm = path.find ("?value=");
+                auto cat = path.substr (0, slash);
+                auto item = decode (path.substr (slash + 1, qm - slash - 1));
+                auto value = decode (path.substr (qm + 7));
+                std::lock_guard g (m);
+                configPuts.push_back ({ item, value });
+                if (item == refuseItem && (refuseValue.empty() || value == refuseValue))
+                    reply = "{ \"errors\" : [ \"Bad value\" ] }";
+                else
+                {
+                    auto& b = configs[cat];
+                    auto k = b.find ("\"" + item + "\" : \"");
+                    if (k != std::string::npos)
+                    {
+                        auto v = k + item.size() + 6;
+                        b.replace (v, b.find ('"', v) - v, value);
+                    }
+                    reply = "{ \"errors\" : [  ] }";
+                }
+            }
             else if (status == 200 && q != std::string::npos && line.rfind ("GET", 0) == 0)
             {
                 int addr = std::stoi (line.substr (q + 8, 4), nullptr, 16);
@@ -145,6 +184,20 @@ private:
             net::send (c, resp.data(), resp.size());
             closeClient (c);
         }
+    }
+
+    static std::string decode (const std::string& s)
+    {
+        std::string out;
+        for (size_t i = 0; i < s.size(); ++i)
+            if (s[i] == '%' && i + 2 < s.size())
+            {
+                out += (char) std::stoi (s.substr (i + 1, 2), nullptr, 16);
+                i += 2;
+            }
+            else
+                out += s[i];
+        return out;
     }
 
     void closeClient (net::Socket c)

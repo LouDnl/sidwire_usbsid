@@ -1,5 +1,6 @@
 #include "BridgeController.h"
 #include "LocalNetwork.h"
+#include "SidRestore.h"
 
 #include "msid/UsbSidTransport.h"
 
@@ -17,6 +18,7 @@ juce::ValueTree BridgeSettings::toValueTree() const
     t.setProperty ("layout", layout, nullptr);
     t.setProperty ("mode", mode, nullptr);
     t.setProperty ("bases", bases, nullptr);
+    t.setProperty ("voices", voices, nullptr);
     t.setProperty ("video", video, nullptr);
     t.setProperty ("transport", transport, nullptr);
     t.setProperty ("notePort", notePort, nullptr);
@@ -45,6 +47,7 @@ BridgeSettings BridgeSettings::fromValueTree (const juce::ValueTree& t)
     // two SIDs on a usual C64U (and falls back to them when it can't tell)
     if (s.bases.removeCharacters (" $").equalsIgnoreCase ("D400,D420"))
         s.bases = "auto";
+    s.voices = t.getProperty ("voices", s.voices);
     s.video = t.getProperty ("video", s.video);
     s.transport = t.getProperty ("transport", s.transport);
     s.notePort = t.getProperty ("notePort", s.notePort);
@@ -64,7 +67,7 @@ BridgeSettings BridgeSettings::fromValueTree (const juce::ValueTree& t)
 bool BridgeSettings::operator== (const BridgeSettings& o) const
 {
     return host == o.host && usbSerials == o.usbSerials && password == o.password && layout == o.layout && mode == o.mode
-        && bases == o.bases && video == o.video && transport == o.transport && notePort == o.notePort
+        && bases == o.bases && voices == o.voices && video == o.video && transport == o.transport && notePort == o.notePort
         && encoderPort == o.encoderPort && enabled == o.enabled && hearC64 == o.hearC64
         && profile == o.profile && presetsFile == o.presetsFile && knobsTarget == o.knobsTarget;
 }
@@ -388,8 +391,8 @@ void BridgeController::selectPreset (int index)
 {
     std::lock_guard g (cmdMutex);
     commands.push_back ([index] (Engine& e) {
-        for (auto& part : e.parts)
-            e.selectPreset (part, index);
+        for (auto* part : e.patchParts())   // layer 1 when there are layers: the others have their own
+            e.selectPreset (*part, index);
     });
 }
 
@@ -608,6 +611,14 @@ bool BridgeController::connect()
         }
     }
     flusher = std::make_unique<Flusher> (*transport, std::move (states));
+    // 24 / 30 voices: the SIDs sit next to each other, so one DMA write covers every SID a flush
+    // changed (the C64U takes one write per SID per flush otherwise: a knob on every SID, or the
+    // effects, would queue them up)
+    if (dma && flusher->states.size() > 2)
+        flusher->setMergeSpan (true);
+    // no thumps from the volume / filter mode register: a 6581's step there is loud, and many
+    // SIDs stepping together clip (preset changes, Silence, connecting, effects changes)
+    flusher->setSoftModeVol (true);
 
     EngineConfig cfg;
     juce::String profileError;
@@ -641,6 +652,22 @@ bool BridgeController::connect()
         cfg.patch.filterMode = filterModeNames()[(size_t) std::lround (params.filterMode->convertFrom0to1 (params.filterMode->getValue()))];
     currentVelocity (cfg.velocity, cfg.velocityAmount);
     engine = std::make_unique<Engine> (*flusher, cfg, presets());
+    lastFx = effectsFrom (params.fx);
+    engine->setEffects (lastFx);   // used with 8 SIDs or more in poly layout
+    for (size_t i = 0; i < keptPresets.size() && i < engine->parts.size(); ++i)
+    {
+        auto& part = engine->parts[i];
+        const auto& a = keptPresets[i].patch;
+        const auto& b = part.patch;
+        bool same = a.waveform == b.waveform && a.pulseWidth == b.pulseWidth && a.attack == b.attack && a.decay == b.decay
+                 && a.sustain == b.sustain && a.release == b.release && a.filterMode == b.filterMode && a.cutoff == b.cutoff
+                 && a.resonance == b.resonance && a.volume == b.volume;
+        if (keptPresets[i].index >= 0 && same)   // the same sound: still that preset
+        {
+            part.patch.name = a.name;
+            part.presetIndex = keptPresets[i].index;
+        }
+    }
     for (int i = 0; i < kNumParams; ++i)
         lastParam[(size_t) i] = seenParam[(size_t) i] = cfg.patch.get ((Param) i);
     for (auto& e : echoes)
@@ -685,17 +712,34 @@ std::vector<uint16_t> BridgeController::sidBases (const BridgeSettings& s, const
     // what the C64U has mapped (sockets = real chips, UltiSIDs = emulated); a quick failure is
     // tried twice more when it decides the SIDs: macOS can refuse a just-launched app's first
     // local-network connections for a moment
-    bool autoBases = s.bases.trim().isEmpty() || s.bases.trim().equalsIgnoreCase ("auto");
+    juce::String voicesProblem;
+    bool many = applyVoices (s, hostOnly, port, voicesProblem);
+    bool autoBases = many || s.bases.trim().isEmpty() || s.bases.trim().equalsIgnoreCase ("auto");
     std::vector<FoundSid> found;
     std::string error;
     bool detected = false;
     for (int attempt = 0; attempt < (autoBases ? 3 : 1) && ! threadShouldExit(); ++attempt)
     {
         auto t0 = juce::Time::getMillisecondCounterHiRes();
-        detected = detectSids (hostOnly.toStdString(), port, s.password.toStdString(), found, error);
+        detected = detectSids (hostOnly.toStdString(), port, s.password.toStdString(), found, error, many);
         if (detected || juce::Time::getMillisecondCounterHiRes() - t0 > 300 || attempt == 2)
             break;
         juce::Thread::sleep (400);
+    }
+    if (many)
+    {
+        // the C64U took the settings: it must now list all 8 UltiSID parts
+        auto parts = std::count_if (found.begin(), found.end(), [] (const FoundSid& f) {
+            return std::any_of (f.sources.begin(), f.sources.end(), [] (const std::string& src) { return src.rfind ("UltiSID", 0) == 0; });
+        });
+        if (! detected || parts < 8)
+        {
+            voicesProblem = detected ? "the C64U shows " + juce::String ((int) parts) + " UltiSIDs, not 8" : juce::String (error);
+            restoreVoices();
+            many = false;
+            autoBases = s.bases.trim().isEmpty() || s.bases.trim().equalsIgnoreCase ("auto");
+            detected = detectSids (hostOnly.toStdString(), port, s.password.toStdString(), found, error);
+        }
     }
     auto hex = [] (uint16_t b) { return juce::String::formatted ("$%04X", (unsigned) b); };
     std::vector<uint16_t> bases;
@@ -705,7 +749,8 @@ std::vector<uint16_t> BridgeController::sidBases (const BridgeSettings& s, const
         for (auto& f : found)
             bases.push_back (f.base);
         if (! bases.empty())
-            sidsInfo = "Found: " + juce::String (describeSids (found));
+            sidsInfo = (many ? juce::String ((int) bases.size() * 3) + " voices: " : juce::String ("Found: "))
+                     + juce::String (describeSids (found));
         else
         {
             bases = { 0xD400, 0xD420 };
@@ -736,6 +781,11 @@ std::vector<uint16_t> BridgeController::sidBases (const BridgeSettings& s, const
                 }
         }
     }
+    if (voicesProblem.isNotEmpty())
+    {
+        sidsInfo = "Couldn't set up " + s.voices + " voices (" + voicesProblem + "): playing the C64U's own mapping. " + sidsInfo;
+        sidsProblem = true;
+    }
     if (s.layout == "split" && bases.size() < 2)
     {
         sidsInfo << "; split needs two SIDs: playing poly";
@@ -746,6 +796,56 @@ std::vector<uint16_t> BridgeController::sidBases (const BridgeSettings& s, const
         inUse.add (hex (b));
     sidAddresses = inUse.joinIntoString (", ");
     return bases;
+}
+
+bool BridgeController::applyVoices (const BridgeSettings& s, const juce::String& hostOnly, int port, juce::String& problem)
+{
+    auto mode = s.voices == "24" ? MultiSid::ultiSids : s.voices == "30" ? MultiSid::withSockets : MultiSid::off;
+    auto key = s.host.trim();
+    changedSids = ChangedSids { key, hostOnly, s.password, port, sidrestore::load (key) };
+    if (mode == MultiSid::off)
+    {
+        restoreVoices();   // left changed by an earlier run (killed, or the C64U was away)
+        return false;
+    }
+    std::string body, error;
+    if (! getSidAddressing (hostOnly.toStdString(), port, s.password.toStdString(), body, error))
+    {
+        problem = error;
+        changedSids.reset();   // what an earlier run changed stays on file
+        return false;
+    }
+    auto want = multiSidSettings (mode);
+    if (changedSids->from.empty())   // as the C64U is now (else as it was before an earlier run)
+    {
+        changedSids->from = configValues (body, want);
+        sidrestore::save (key, changedSids->from);   // before changing anything
+    }
+    ConfigItems change;
+    for (auto& [item, value] : want)
+        if (jsonString (body, item) != value)
+            change.push_back ({ item, value });
+    if (! putSidAddressing (hostOnly.toStdString(), port, s.password.toStdString(), change, error))
+    {
+        problem = error;
+        restoreVoices();
+        return false;
+    }
+    return true;
+}
+
+void BridgeController::restoreVoices()
+{
+    if (! changedSids)
+        return;
+    auto c = std::move (*changedSids);
+    changedSids.reset();
+    if (c.from.empty())
+        return;
+    std::string error;
+    if (putSidAddressing (c.host.toStdString(), c.port, c.password.toStdString(), c.from, error))
+        sidrestore::clear (c.key);
+    // else: kept on file, put back on the next connect (or by a power cycle: nothing was flashed)
 }
 
 void BridgeController::startAudio (const BridgeSettings& s)
@@ -862,7 +962,12 @@ void BridgeController::disconnect()
         directEncoderEvents.clear();
     }
     if (engine)
+    {
+        keptPresets.clear();
+        for (auto& part : engine->parts)
+            keptPresets.push_back ({ part.patch, part.presetIndex });
         engine->panic();
+    }
     if (flusher)
         flusher->stop (true);
     engine.reset();
@@ -871,6 +976,7 @@ void BridgeController::disconnect()
         transport->close();
     http = nullptr;
     transport.reset();
+    restoreVoices();   // after the last SID write, before another bridge may take the C64U
     releaseLock();
 }
 
@@ -937,6 +1043,34 @@ void BridgeController::drainEvents()
     for (auto& c : cmds) c (*engine);
 }
 
+msid::Effects effectsFrom (const FxParams& f)
+{
+    auto iv = [] (juce::RangedAudioParameter* p, int fallback) {
+        return p != nullptr ? (int) std::lround (p->convertFrom0to1 (p->getValue())) : fallback;
+    };
+    Effects d, e;
+    e.layers = iv (f.layers, d.layers);
+    for (size_t i = 0; i < 4; ++i)
+    {
+        e.layer[i].preset = iv (f.preset[i], -1);
+        e.layer[i].transpose = iv (f.transpose[i], 0);
+        e.layer[i].detune = iv (f.detune[i], 0);
+        e.layer[i].level = iv (f.level[i], 100) / 100.0;
+    }
+    e.echoRepeats = iv (f.echoRepeats, d.echoRepeats);
+    auto ti = iv (f.echoTime, 1);
+    e.echoTime = ti >= 0 && ti < (int) echoTimeNames().size() ? echoTimeNames()[(size_t) ti] : d.echoTime;
+    e.echoFeedback = iv (f.echoFeedback, 50) / 100.0;
+    e.echoDarken = iv (f.echoDarken, 30) / 100.0;
+    e.unisonVoices = iv (f.unisonVoices, d.unisonVoices);
+    e.unisonSpread = iv (f.unisonSpread, d.unisonSpread);
+    e.drift = iv (f.drift, 0) / 100.0;
+    e.filterEnv = iv (f.filterEnv, 0) != 0;
+    e.envAmount = iv (f.envAmount, 50) / 100.0;
+    e.envDecay = iv (f.envDecay, 400) / 1000.0;
+    return e;
+}
+
 void BridgeController::currentVelocity (std::string& mode, double& amount) const
 {
     if (params.velocity)
@@ -997,8 +1131,8 @@ void BridgeController::syncParams()
             if (! isEcho (slot, v))
             {
                 echoes[slot].clear();
-                for (auto& part : engine->parts)
-                    engine->setParam (part, (Param) i, v / (double) paramMax ((Param) i));
+                for (auto* part : engine->patchParts())
+                    engine->setParam (*part, (Param) i, v / (double) paramMax ((Param) i));
             }
         }
         int ev = part0.patch.get ((Param) i);
@@ -1036,8 +1170,8 @@ void BridgeController::syncParams()
         return [this, setter] (const std::string& v) {
             PatchUpdate u;
             setter (u, v);
-            for (auto& part : engine->parts)
-                engine->applyPatch (part, u);
+            for (auto* part : engine->patchParts())
+                engine->applyPatch (*part, u);
         };
     };
     syncChoice ((size_t) kNumParams, params.waveform, waveformNames(), part0.patch.waveform,
@@ -1070,6 +1204,18 @@ void BridgeController::syncParams()
     if (std::abs (tempo - engine->bpm()) > 1e-6)
         engine->setBpm (tempo);
     tempoNow = engine->bpm();
+}
+
+void BridgeController::syncEffects()
+{
+    // host/GUI -> engine. Before the MIDI that came with it: a change of layers or repeats
+    // releases what sounds, and must not cut a note that came after it
+    auto fx = effectsFrom (params.fx);
+    if (! (fx == lastFx))
+    {
+        lastFx = fx;
+        engine->setEffects (fx);
+    }
 }
 
 void BridgeController::publishStatus()
@@ -1142,10 +1288,40 @@ void BridgeController::publishStatus()
     }
     st.layout = engine->layout;
     st.voices.clear();
+    const auto& fx = engine->effects();
+    bool fxOn = engine->effectsActive();
     for (auto& part : engine->parts)
+    {
+        juce::String group = ! fxOn                          ? juce::String()
+                           : part.role == Part::Role::echo  ? "Echo " + juce::String (part.layer)
+                           : fx.layers > 1                  ? "Layer " + juce::String (part.layer + 1)
+                                                            : juce::String();
         for (auto& s : part.slots)
             st.voices.push_back ({ flusher->states[(size_t) s.sid].base, s.voice, s.note.value_or (-1), s.gated,
-                                   s.gated && s.note ? *s.note + (int) std::lround (s.offset) : -1 });
+                                   s.gated && s.note ? *s.note + (int) std::lround (engine->pitchOffset (part, s)) : -1, group });
+    }
+    // the voices by slot order: SIDs are listed by address, so sort the tiles back into place
+    std::stable_sort (st.voices.begin(), st.voices.end(), [] (const VoiceView& a, const VoiceView& b) { return a.base < b.base; });
+    st.effectsAvailable = fxOn;
+    st.effectsInfo = {};
+    if (fxOn)
+    {
+        bool perNote = (fx.unisonVoices > 1 || fx.filterEnv) && engine->voiceMode() != "mono" && engine->voiceMode() != "unison";
+        juce::StringArray bits;
+        for (auto& part : engine->parts)
+        {
+            int n = (int) part.sids.size();
+            auto sids = juce::String (n) + (n == 1 ? " SID" : " SIDs");
+            if (part.role == Part::Role::echo)
+                continue;
+            int notes = perNote ? n : n * 3;
+            bits.add ((fx.layers > 1 ? "Layer " + juce::String (part.layer + 1) + ": " : juce::String()) + sids + ", "
+                      + juce::String (notes) + (notes == 1 ? " note" : " notes"));
+        }
+        if (fx.echoRepeats > 0)
+            bits.add ("echo: " + juce::String (fx.echoRepeats) + (fx.echoRepeats == 1 ? " SID" : " SIDs") + ", 3 notes each");
+        st.effectsInfo = bits.joinIntoString (juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")));
+    }
     st.held.reset();
     for (size_t n = 0; n < heldChannels.size(); ++n)
         st.held[n] = heldChannels[n] != 0;
@@ -1175,11 +1351,14 @@ void BridgeController::run()
             // local-network connections for a moment) is tried again until it does
             if (! audio.isActive() && now - lastAudioTry > audioRetryS && getSettings().hearC64)
                 startAudio (getSettings());
+            syncEffects();
             drainEvents();
             learnTick (now);
             syncParams();
-            // the arpeggiator steps in service(): every couple of ms then, else every 20 ms
-            if (now - lastService > (engine->voiceMode() == "arp" ? 0.002 : 0.02))
+            // the arpeggiator, echoes and filter sweeps step in service(): every couple of ms then, else every 20 ms
+            bool timed = engine->voiceMode() == "arp"
+                      || (engine->effectsActive() && (engine->effects().echoRepeats > 0 || engine->effects().filterEnv));
+            if (now - lastService > (timed ? 0.002 : 0.02))
             {
                 engine->service();   // mute released voices (6581 leak hum)
                 lastService = now;

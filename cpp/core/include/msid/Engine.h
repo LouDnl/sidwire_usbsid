@@ -21,7 +21,8 @@ namespace msid {
 enum class Param { PulseWidth, Cutoff, Resonance, Attack, Decay, Sustain, Release, Volume };
 constexpr int kNumParams = 8;
 constexpr double kVelocityChordS = 0.04;   // velocity "volume": notes this close to the one that set it are one chord
-constexpr int kVelocityMinVolume = 4;      // ... and a soft note never takes the volume below this (0-2 is near silent)
+constexpr int kVelocityMinVolume = 4;
+constexpr double kUnisonSids = 2.5;        // unison over more SIDs plays each quieter: the peak of about this many      // ... and a soft note never takes the volume below this (0-2 is near silent)
 const char* paramName (Param);
 std::optional<Param> paramFromName (const std::string&);
 int paramMax (Param);
@@ -64,6 +65,58 @@ using Preset = PatchUpdate;
 /// presets.toml ([[preset]] tables). Throws std::runtime_error on unknown keys / values.
 std::vector<Preset> parsePresets (const std::string& tomlText, const std::string& sourceName = "presets");
 std::vector<Preset> loadPresets (const std::string& path);   // empty if the file is missing
+
+/// Effects for many SIDs (Voices 24 / 30): they use what one SID can't do for another, its own
+/// filter, volume and patch. C++ only (engine.py has none of this); all off = the engine as before.
+struct LayerFx
+{
+    int preset = -1;           // -1: the same sound as layer 1 (follows it); else a preset index
+    int transpose = 0;         // semitones
+    int detune = 0;            // cents
+    double level = 1.0;        // 0..1 of the patch volume
+    bool operator== (const LayerFx& o) const
+    {
+        return preset == o.preset && transpose == o.transpose && detune == o.detune && same (level, o.level);
+    }
+    static bool same (double a, double b) { return ! (a < b) && ! (b < a); }
+};
+
+struct Effects
+{
+    int layers = 1;                    // 1-4: every note plays on each layer's SIDs
+    std::array<LayerFx, 4> layer {};
+    int echoRepeats = 0;               // 0-3: layer 1 again on SIDs of its own, later and quieter
+    std::string echoTime = "1/8";      // echoTimeNames()
+    double echoFeedback = 0.5;         // each repeat's level against the one before
+    double echoDarken = 0.3;           // 0..1: how far the cutoff drops by the last repeat
+    int unisonVoices = 1;              // 1-3 voices per note, on one SID of its own (>1)
+    int unisonSpread = 14;             // cents, lowest voice to highest
+    double drift = 0.0;                // 0..1: a fixed small detune and cutoff offset per SID
+    bool filterEnv = false;            // a filter sweep per note, on a SID of its own
+    double envAmount = 0.5;            // 0..1 of the room above the cutoff
+    double envDecay = 0.4;             // seconds, to almost back at the cutoff
+    bool operator== (const Effects& o) const
+    {
+        auto same = LayerFx::same;
+        return layers == o.layers && layer == o.layer && echoRepeats == o.echoRepeats && echoTime == o.echoTime
+            && same (echoFeedback, o.echoFeedback) && same (echoDarken, o.echoDarken) && unisonVoices == o.unisonVoices
+            && unisonSpread == o.unisonSpread && same (drift, o.drift) && filterEnv == o.filterEnv
+            && same (envAmount, o.envAmount) && same (envDecay, o.envDecay);
+    }
+};
+
+constexpr int kEffectsMinSids = 8;
+const std::vector<std::string>& echoTimeNames();    // 1/4 1/8 1/8. 1/8T 1/16
+double echoBeats (const std::string& name);         // 1/8. -> 0.75
+
+/// Which SIDs (indices) each layer and each echo repeat gets: repeats take one SID each from the
+/// end, the layers share the rest (the first ones get any spare). Empty when a layer would get none.
+struct SidBudget
+{
+    std::vector<std::vector<int>> layers;
+    std::vector<int> taps;
+};
+std::optional<SidBudget> sidBudget (int nSids, int layers, int repeats);
 
 struct EngineConfig
 {
@@ -116,7 +169,15 @@ struct Slot
 
 struct Part
 {
+    enum class Role { layer, echo };
     int index = 0;
+    Role role = Role::layer;
+    int layer = 0;             // layer index, or the echo repeat (1..)
+    bool follows = false;      // takes layer 1's sound (echo repeats, "same as layer 1" layers)
+    int transpose = 0;         // semitones (layers)
+    double detune = 0.0;       // semitones (layers)
+    double level = 1.0;        // volume scale (layers, echo repeats)
+    double darken = 0.0;       // cutoff scale down (echo repeats)
     int channel = 0;           // 1-16, 0 = omni
     std::vector<int> sids;
     std::vector<Slot> slots;
@@ -180,6 +241,18 @@ public:
     /// Change the velocity response at run time; sounding notes go back to full level.
     /// Throws std::invalid_argument for an unknown mode.
     void setVelocity (const std::string& mode, double amount);
+
+    /// Effects (see Effects). Only with kEffectsMinSids SIDs or more in poly layout; else kept
+    /// but not used. A change of layers, repeats or SIDs per note releases what sounds; the rest
+    /// change live.
+    void setEffects (const Effects& fx);
+    const Effects& effects() const { return fx; }
+    bool effectsActive() const { return fxActive; }
+    /// The parts the plugin's patch parameters and preset choice edit: layer 1 when there are
+    /// layers, else every part that plays MIDI.
+    std::vector<Part*> patchParts();
+    /// Semitones a slot sounds above its note: stack / unison offset, layer transpose and detune, drift.
+    double pitchOffset (const Part& part, const Slot& slot) const;
     const std::string& velocityMode() const { return velMode; }
     double velocityAmount() const { return velAmount; }
 
@@ -204,6 +277,17 @@ private:
     int sustainFor (const Part& part, int sidIndex, int voice) const;
     int volumeFor (const Part& part) const;
     void releaseVoice (Slot& slot);
+    void buildParts();
+    bool sidPerNote() const;
+    int cutoffFor (const Part& part, int sidIndex) const;
+    void refreshPart (Part& part);
+    void syncFollowers();
+    Part* layer1();
+    int allocSid (Part& part, int note, int interval);
+    std::vector<Slot*> arpVoices (Part& part);
+    void echoNote (const Part& from, const Slot& slot, int note, std::optional<int> velocity, bool on);
+    void echoService (double t);
+    void envService (double t);
     void info (const std::string& s) { if (log) log (s); }
     std::vector<const Control*> match (Port port, Control::Kind kind, int channel0, int number = 0) const;
     void setOffsets();
@@ -233,6 +317,15 @@ private:
     std::string velMode = "off";
     double velAmount = 0.0;
     std::map<std::pair<int, int>, Slot*> slotAt;   // (sid, voice) -> slot
+    Effects fx;
+    bool fxActive = false;
+    std::string fxShape;                 // layers / repeats / SID per note: a change rebuilds the parts
+    std::vector<double> driftCents;      // per SID
+    std::vector<int> driftCutoff;        // per SID
+    struct SidEnv { double start = -1; double amount = 0; int written = -1; double at = 0; };
+    std::vector<SidEnv> env;             // per SID: the filter sweep
+    struct EchoEvent { double at; int tap; int note; double offset; int velocity; bool on; };
+    std::vector<EchoEvent> echoQueue;    // in time order
     long long clock = 0;
     std::recursive_mutex engineMutex;
 };
