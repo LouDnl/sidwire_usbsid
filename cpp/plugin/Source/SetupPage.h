@@ -54,6 +54,9 @@ private:
     ui::Segmented via { { "DMA", "HTTP", "USB", "MIDI" } }, video { { "PAL", "NTSC" } };
     // 24 / 30: SIDwire splits the C64U's UltiSIDs into 8 SIDs while connected (BridgeSettings::voices)
     ui::Segmented voices { { "As mapped", "24 voices", "30 voices" } };
+    // transport midi: who arpeggiates and who applies pitch bend (BridgeSettings::arpBy, bendBy)
+    juce::Label arpByLabel { {}, "Arpeggio" }, bendByLabel { {}, "Pitch bend" };
+    ui::Segmented arpBy { { "SIDwire", "USBSID-Pico" } }, bendBy { { "SIDwire", "USBSID-Pico" } };
     bool showMore = false, findWasRunning = false, autoUse = false;
     bool usbsidSeen = false;
     bool usbMode = false;    // transport usbsid

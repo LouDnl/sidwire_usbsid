@@ -26,7 +26,7 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
     keyboard.setStep (2, false);
     playing.setStep (3, false, "(optional)");
 
-    for (auto* l : { &addressLabel, &passwordLabel, &basesLabel, &viaLabel, &videoLabel, &voicesLabel, &profileLabel, &notePortLabel,
+    for (auto* l : { &addressLabel, &passwordLabel, &basesLabel, &viaLabel, &videoLabel, &voicesLabel, &arpByLabel, &bendByLabel, &profileLabel, &notePortLabel,
                      &encoderPortLabel, &layoutLabel, &targetLabel, &presetsLabel, &themeLabel })
     {
         l->setFont (ui::font (ui::type::small));
@@ -91,6 +91,14 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
                        "For 24 and 30 SIDwire changes the C64U's SID Addressing while it is connected. It doesn't "
                        "save the change, and puts the old settings back when it disconnects or quits.");
     addAndMakeVisible (voices);
+    arpBy.setComponentID ("arpBy");
+    arpBy.onChange = [this] (int) { pushSettings(); };
+    arpBy.setTooltip ("The board arpeggiates the held notes on its first channel; SIDwire sends rate, pattern, octaves and MIDI clock. Layers, unison and effects do not apply.");
+    addChildComponent (arpBy);
+    bendBy.setComponentID ("bendBy");
+    bendBy.onChange = [this] (int) { pushSettings(); };
+    bendBy.setTooltip ("The raw pitch bend goes to the board, which applies its own bend range (2 semitones unless the patch says otherwise).");
+    addChildComponent (bendBy);
     connectButton.onClick = [this] {
         auto s = proc.bridge().getSettings();
         s.enabled = ! s.enabled;
@@ -349,6 +357,8 @@ void SetupPage::loadSettings()
     layout.setSelected (s.layout == "split" ? 1 : 0);
     voices.setSelected (s.voices == "24" ? 1 : s.voices == "30" ? 2 : 0);
     bases.setEnabled (s.voices == "mapped");
+    arpBy.setSelected (s.arpBy == "board" ? 1 : 0);
+    bendBy.setSelected (s.bendBy == "board" ? 1 : 0);
     target.setSelected (juce::jlimit (0, 2, s.knobsTarget));
     targetMany.setSelectedId (s.knobsTarget + 1, juce::dontSendNotification);
     fillPortBox (notePort, notesNoneLabel(), s.notePort);
@@ -372,6 +382,8 @@ void SetupPage::pushSettings()
     s.layout = layout.selected() == 1 ? "split" : "poly";
     s.voices = voices.selected() == 1 ? "24" : voices.selected() == 2 ? "30" : "mapped";
     bases.setEnabled (s.voices == "mapped");
+    s.arpBy = arpBy.selected() == 1 ? "board" : "sidwire";
+    s.bendBy = bendBy.selected() == 1 ? "board" : "sidwire";
     s.knobsTarget = sidsShown > 2 ? juce::jmax (0, targetMany.getSelectedId() - 1) : target.selected();
     s.notePort = portFrom (notePort);
     s.encoderPort = portFrom (encoderPort);
@@ -779,7 +791,7 @@ void SetupPage::resized()
         more.setBounds (c.removeFromTop (30));
         c64Info.setBounds (c.removeFromBottom (56));
         for (auto* comp : std::initializer_list<juce::Component*> { &passwordLabel, &password, &basesLabel, &bases, &viaLabel, &via, &videoLabel, &video,
-                                                                    &voicesLabel, &voices })
+                                                                    &voicesLabel, &voices, &arpByLabel, &arpBy, &bendByLabel, &bendBy })
             comp->setVisible (false);
         findText.setVisible (true);
         c64Info.setVisible (true);
@@ -804,6 +816,20 @@ void SetupPage::resized()
         }
         place (c, viaLabel, via, 30);
         place (c, videoLabel, video, 30);
+        // label left of its chips: two stacked label rows would not fit the card
+        for (auto* comp : std::initializer_list<juce::Component*> { &arpByLabel, &arpBy, &bendByLabel, &bendBy })
+            comp->setVisible (midiMode);
+        if (midiMode)
+        {
+            auto rowBy = [&c] (juce::Label& l, juce::Component& chips) {
+                auto strip = c.removeFromTop (30);
+                l.setBounds (strip.removeFromLeft (76));
+                chips.setBounds (strip);
+                c.removeFromTop (6);
+            };
+            rowBy (arpByLabel, arpBy);
+            rowBy (bendByLabel, bendBy);
+        }
     }
 
     // 2

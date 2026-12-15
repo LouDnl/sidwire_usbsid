@@ -336,6 +336,28 @@ TEST_CASE ("settings: transport midi and midiOutPort round trip and take part in
     CHECK (BridgeSettings::fromValueTree (juce::ValueTree()).midiOutPort.isEmpty());
 }
 
+TEST_CASE ("settings: arpBy and bendBy default to sidwire, round trip and take part in ==", "[plugin]")
+{
+    BridgeSettings s;
+    CHECK (s.arpBy == "sidwire");
+    CHECK (s.bendBy == "sidwire");
+    s.arpBy = "board";
+    s.bendBy = "board";
+    const auto back = BridgeSettings::fromValueTree (s.toValueTree());
+    CHECK (back.arpBy == "board");
+    CHECK (back.bendBy == "board");
+    CHECK (back == s);
+    auto other = back;
+    other.arpBy = "sidwire";
+    CHECK_FALSE (other == back);
+    other = back;
+    other.bendBy = "sidwire";
+    CHECK_FALSE (other == back);
+    const auto old = BridgeSettings::fromValueTree (juce::ValueTree ("Bridge"));   // saved before the switches existed
+    CHECK (old.arpBy == "sidwire");
+    CHECK (old.bendBy == "sidwire");
+}
+
 // The live port path (open, CC map read, notes out) needs a real or virtual MIDI device: not covered here.
 TEST_CASE ("midi transport: no port chosen, or a port that does not exist, does not connect", "[plugin]")
 {
@@ -375,6 +397,38 @@ TEST_CASE ("setup: MIDI mode shows the port box instead of the address and Find"
     s.transport = "http";
     proc.bridge().setSettings (s);
     CHECK (waitFor ([&] { return find->isVisible() && host->isVisible() && ! midiOut->isVisible(); }));
+    SetupPage::usbsidAttached = real;
+}
+
+TEST_CASE ("setup: the Arpeggio and Pitch bend switches show in MIDI mode only", "[plugin]")
+{
+    const auto real = SetupPage::usbsidAttached;
+    SetupPage::usbsidAttached = [] { return false; };
+    SidBridgeProcessor proc;
+    BridgeSettings s;
+    s.host = "192.168.1.64";
+    s.transport = "midi";
+    s.enabled = false;
+    proc.bridge().setSettings (s);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* more = dynamic_cast<juce::Button*> (findById (*ed, "more"));
+    auto* arp = findById (*ed, "arpBy");
+    auto* bend = findById (*ed, "bendBy");
+    REQUIRE (more != nullptr);
+    REQUIRE (arp != nullptr);
+    REQUIRE (bend != nullptr);
+    dynamic_cast<SidBridgeEditor*> (ed.get())->showTab (SidBridgeEditor::Tab::setup);
+    pump (500);
+    more->triggerClick();   // under More settings
+    CHECK (waitFor ([&] { return arp->isVisible() && bend->isVisible(); }));
+    s.transport = "http";
+    proc.bridge().setSettings (s);
+    CHECK (waitFor ([&] { return ! arp->isVisible() && ! bend->isVisible(); }));
+    s.transport = "midi";
+    s.arpBy = "board";
+    s.bendBy = "board";
+    proc.bridge().setSettings (s);
+    CHECK (waitFor ([&] { return arp->isVisible() && bend->isVisible(); }));
     SetupPage::usbsidAttached = real;
 }
 
