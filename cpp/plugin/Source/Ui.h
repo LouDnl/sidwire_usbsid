@@ -136,7 +136,7 @@ struct RightClickable : Base
 class Chip : public RightClickable<juce::TextButton>
 {
 public:
-    explicit Chip (const juce::String& text = {}) { setButtonText (text); }
+    explicit Chip (const juce::String& caption = {}) { setButtonText (caption); }
     void setSelected (bool s) { if (s != selected) { selected = s; repaint(); } }
     bool isSelected() const { return selected; }
     juce::Path icon;   // drawn above the text, in a 28x12 box

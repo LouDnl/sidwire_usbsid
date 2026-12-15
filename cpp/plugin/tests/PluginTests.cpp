@@ -1,6 +1,10 @@
 // SIDwire plugin, headless: the real processor against a fake C64U on localhost.
 // Checks host-parameter -> SID, MIDI -> SID, MIDI -> parameter write-back, programs,
 // the shared instance lock and state round trips.
+#if defined(__GNUC__) || defined(__clang__)
+// values compared here are set exactly (parameters, silence): exact equality is intended
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
 #include "FakeC64U.h"
 #include "LocalNetwork.h"
 #include "SetupPage.h"
