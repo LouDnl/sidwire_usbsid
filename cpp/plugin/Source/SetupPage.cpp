@@ -128,6 +128,7 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
     target.setComponentID ("target");
     target.onChange = [this] (int) { pushSettings(); };
     target.setTooltip ("In split layout: which SID the controls-port knobs and the pads change");
+    targetMany.setComponentID ("targetMany");
     targetMany.setTooltip ("In split layout: which SID the controls-port knobs and the pads change");
     targetMany.onChange = [this] { pushSettings(); };
     for (auto* c : std::initializer_list<juce::Component*> { &layout, &target })

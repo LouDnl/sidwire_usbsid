@@ -385,10 +385,10 @@ TEST_CASE ("setup: the knobs switch offers every SID", "[plugin]")
     s.encoderPort = "-";
     proc.bridge().setSettings (s);
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
-    auto* target = findById (*ed, "target");
-    REQUIRE (target != nullptr);
+    auto* many = dynamic_cast<juce::ComboBox*> (findById (*ed, "targetMany"));
+    REQUIRE (many != nullptr);
     dynamic_cast<SidBridgeEditor*> (ed.get())->showTab (SidBridgeEditor::Tab::setup);   // only the shown tab refreshes
-    CHECK (waitFor ([&] { return target->getNumChildComponents() == 5; }, 4000));   // All + 4 SIDs
+    CHECK (waitFor ([&] { return many->getNumItems() == 5 && many->isVisible(); }, 4000));   // All + 4 SIDs
 }
 
 TEST_CASE ("editor lists MIDI inputs, including ones that appear after it opened", "[plugin]")
