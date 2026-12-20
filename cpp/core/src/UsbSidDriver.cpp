@@ -2,11 +2,13 @@
 // C interface), loaded at run time. No driver source, libusb headers or link step in this build.
 //
 // Lookup order: USBSID_LIB (full path), the directories lib/lib, lib/bin, lib, bin and "." beside
-// module holding this code (app or plug-in binary), then the system library path.
+// module holding this code (app or plug-in binary), then, except on Windows, the system library path.
+// A loaded library stays loaded until the process ends.
 #include "msid/UsbSidTransport.h"
 
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #if defined(_WIN32)
  #ifndef WIN32_LEAN_AND_MEAN
@@ -38,7 +40,15 @@ struct CDevInfo   // USBSIDdevinfo
 
 #if defined(_WIN32)
 using LibHandle = HMODULE;
-LibHandle openLib (const std::string& path) { return LoadLibraryExA (path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH); }
+/** Load library by path, resolving its imports from its own folder and System32 only. */
+LibHandle openLib (const std::string& path)
+{
+    char full[MAX_PATH * 2];
+    const DWORD n = GetFullPathNameA (path.c_str(), sizeof full, full, nullptr);
+    if (n == 0 || n >= sizeof full)
+        return nullptr;
+    return LoadLibraryExA (full, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
 void* findSym (LibHandle h, const char* n) { return reinterpret_cast<void*> (GetProcAddress (h, n)); }
 void closeLib (LibHandle h) { FreeLibrary (h); }
 constexpr char kSep = '\\';
@@ -111,6 +121,13 @@ bool bind (LibHandle h, const char* name, F& out)
 /// Loads the library and resolves every entry point. Throws TransportError with what went wrong.
 std::shared_ptr<Api> loadApi()
 {
+    static std::mutex lock;
+    // never destroyed: unloading during static destruction can deadlock a plug-in host
+    static auto& cached = *new std::shared_ptr<Api>();
+    const std::lock_guard<std::mutex> guard (lock);
+    if (cached != nullptr)
+        return cached;
+
     std::vector<std::string> tries;
     if (const char* env = std::getenv ("USBSID_LIB"); env != nullptr && *env != '\0')
         tries.push_back (env);
@@ -118,8 +135,11 @@ std::shared_ptr<Api> loadApi()
         for (const char* sub : { "lib/lib", "lib/bin", "lib", "bin", "." })
             for (const char* name : kLibNames)
                 tries.push_back (dir + kSep + sub + kSep + name);
+#if ! defined(_WIN32)
+    // bare names on Windows would search folders outside this installation
     for (const char* name : kLibNames)
         tries.push_back (name);
+#endif
 
     LibHandle h = nullptr;
     for (const auto& t : tries)
@@ -141,6 +161,7 @@ std::shared_ptr<Api> loadApi()
         && bind (h, "setclockrateall_USBSIDMgr", api->setClock) && bind (h, "enumerate_USBSID", api->enumerate);
     if (! ok)
         throw TransportError ("the USBSID driver library is too old: update libusbsiddrv (v2.2.0 or newer)");
+    cached = api;
     return api;
 }
 
