@@ -27,7 +27,7 @@ python3 -m venv .venv
 Plugin and standalone app: Setup tab, **Send via: USB** under the **More settings** button,
 which opens by itself for a board that is attached when Setup opens. The address field holds board serials
 (comma separated); empty means every board. Card 1 then reads **Your USBSID-Pico**, without
-the network fields, and **Knobs and pads change** offers every SID of the attached boards.
+the network fields, and **Knobs and pads change** offers every SID of all attached boards.
 
 ## Configuration
 
@@ -123,7 +123,7 @@ By hand: `tools/make_release_windows.ps1 -DriverDir <unpacked windows archive>` 
 | `the USBSID driver library is too old` | rebuild from driver v2.2.0 or newer |
 | `no USBSID-Pico opened` | board not plugged in, wrong serial in the list, or no USB permission (udev rule on Linux) |
 | `a USBSID-Pico was unplugged` | board vanished while playing; SIDwire retries and rewrites all registers |
-| `address $... is not one of the N USBSID SIDs` | `[usbsid] sids` or a custom base list disagrees with the attached boards |
+| `address $... is not one of the N USBSID SIDs` | `[usbsid] sids` or a custom base list disagrees with attached boards |
 
 ## Limits
 

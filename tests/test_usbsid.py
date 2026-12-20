@@ -57,7 +57,7 @@ def test_write_maps_address_to_logical_sid_and_register():
     t = UsbSidTransport(lib=lib)
     t.write(0xD400 + 0x20 + 4, bytes([0x41, 0x10]))
     t.write(0xD400 + 2 * SID_STRIDE + 0x18, bytes([0x0F]))
-    # logical SID 1 is the second SID of board 0 (block 0x20), SID 2 the first of board 1
+    # logical SID 1 is second SID of board 0 (block 0x20), SID 2 is first of board 1
     assert lib.writes == [(1, 0x24, 0x41), (1, 0x25, 0x10), (2, 0x18, 0x0F)]
     assert t.sid_count == 3 and "6581" in t.describe() and "8580" in t.describe()
     assert [b.serial for b in t.boards] == ["SN0", "SN1"]

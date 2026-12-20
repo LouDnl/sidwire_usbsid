@@ -74,8 +74,8 @@ Or set `[device] transport = "usbsid"` and the `[usbsid]` table in `config.toml`
 Both front ends load USBSID-Pico's driver library (`libusbsiddrv`, its `USBSID_Manager` C interface) at
 run time. Unpack a driver library archive into `lib/` beside `bridge.py` (or beside the app, or into
 the VST3 bundle), or point to it with `[usbsid] library` (Python) or `USBSID_LIB` (both).
-`test/ci/build_shared.sh` in the driver repository builds an archive for Linux, macOS and Windows. The
-Windows installer ships the DLLs. Linux needs libusb-1.0 installed; macOS archives bundle it. In the
+`test/ci/build_shared.sh` in the driver repository builds an archive for Linux, macOS and Windows.
+Windows installer ships those DLLs. Linux needs libusb-1.0 installed; macOS archives bundle it. In
 plugin or app, pick **USB** beside *Send via* on the Setup tab (**More settings** opens by itself for a
 board attached when Setup opens): its address field holds board serials (empty = every board). The driver is GPLv3-or-later and SIDwire is AGPLv3; GPLv3 section 13 allows
 combining both. Details and troubleshooting:
