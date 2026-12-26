@@ -18,6 +18,10 @@ There are two front ends, and both use the same engine:
   version 0.1.1 it was called SID Bridge (see [the 0.2.0 notes](docs/releases/v0.2.0.md) if
   you have that installed).
 
+Want to play the C64 from a guitar instead? [SIDstring](https://github.com/dantaipan/sidstring)
+is SIDwire's sibling: it listens to an electric guitar through an audio interface and plays
+each note, bend and slide on the C64U's SIDs, using SIDwire's engine.
+
 ![SIDwire: the Play tab, with the arpeggiator running over a chord held on the keyboard](docs/sidwire-plugin.png)
 
 ## What it does
