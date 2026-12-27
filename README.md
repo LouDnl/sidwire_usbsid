@@ -69,7 +69,7 @@ in `NOTES.md`.
 | A SID register write reaches the chip | **≈ 1 ms** over the DMA service, **≈ 7 ms** over HTTP | HTTP is limited by the C64U's web server, not the network; Wi-Fi vs Ethernet made no difference to it |
 | Note on → the SID plays it (C64U's audio out) | **≈ 4 ms** over DMA, ≈ 6 ms over HTTP | Measured with the C64U's audio out cabled into an audio interface. About 1 note in 10 takes 33 ms longer: see [the SID's envelope](#the-sids-envelope-delay) |
 | Note on → sound in the C64U's network audio stream | **≈ 6 ms** (DMA) | The stream carries the sound about 2 ms after the audio out. The Python bridge and the C++ engine (plugin and app) measure the same |
-| **Stream C64U audio** in the plugin | adds a **≈ 20 ms** buffer on top | So DAW monitoring of the C64 is roughly 25–30 ms behind the key |
+| **Stream C64U audio** in the plugin | adds a **≈ 20 ms** buffer on top | So DAW monitoring of the C64 is roughly 25–30 ms behind the key. On Windows the audio output matters most: see [On Windows](#on-windows) |
 | Turning a knob → the new value on the chip | usually a few ms; **25 ms** worst case | Worst case = both SIDs' cutoff changed every millisecond for 3 s (DMA) |
 
 Things that affect it:
@@ -313,9 +313,16 @@ AU on Windows). `SIDwire-<version>-Setup.exe` from the
   shares ports; older drivers don't). A port another program has shows in Setup as "in use by
   another app"; close it there and SIDwire picks it up within a few seconds. In a DAW, leave
   the keyboard to the DAW and use "From the host / app".
+- **Stream C64U audio plays best through ASIO.** On a Scarlett 2i2 it arrives 29 ms after
+  the C64U's own audio output through ASIO at 128 samples, and 168 ms after it through Windows
+  Audio. So on its first run the app picks your default output's own ASIO driver (Focusrite
+  USB ASIO for a Focusrite, say) at 128 samples, if it has one. Setup's **Audio output** lists
+  the Windows Audio outputs and the ASIO drivers, so you can change it.
 - Settings and profiles live in `%APPDATA%\SIDwire`.
 
 To build it: Visual Studio 2022 (or its Build Tools) with the C++ workload, and CMake.
+Configuring downloads Steinberg's ASIO SDK and checks its hash (`-DMSID_ASIO=OFF` builds
+without ASIO).
 
 ```powershell
 cd cpp
@@ -344,6 +351,8 @@ GNU AGPL 3.0 or later (see LICENSE). The plugin and app are built with
 [JUCE](https://juce.com), whose modules are dual-licensed under the
 [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) and the commercial
 [JUCE licence](https://juce.com/legal/juce-9-licence/); SIDwire uses JUCE under the AGPL.
+On Windows it is also built with Steinberg's ASIO SDK, used under its GPLv3 option. ASIO is a
+registered trademark of Steinberg Media Technologies GmbH.
 
 ## Your controller: profiles
 

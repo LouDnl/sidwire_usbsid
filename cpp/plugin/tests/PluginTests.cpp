@@ -562,6 +562,284 @@ TEST_CASE ("hardware: C64 audio through the plugin", "[.hardware]")
     CHECK (st.underruns <= 1);   // the first prime may count one
 }
 
+// Not run by default: how long Stream C64U audio takes on a real audio device. It opens the
+// device the way the standalone app does (MSID_HW_AUDIO unset: no saved setup, JUCE's default;
+// "first run": then the app's first-run pick),
+// or a given type (MSID_HW_AUDIO="Windows Audio (Low Latency Mode)", "ASIO", ...), device
+// (MSID_HW_AUDIO_DEVICE) and buffer (MSID_HW_AUDIO_BUFFER), then plays notes on the real C64U
+// (MSID_HW_HOST). An outside recording of the C64U's analog out next to the interface's
+// loopback of what this plays gives the delay; the test prints what the device reports.
+TEST_CASE ("hardware: Stream C64U audio's delay on a real audio device", "[.hardware]")
+{
+    auto env = [] (const char* n) { return juce::SystemStats::getEnvironmentVariable (n, {}); };
+    auto hwHost = env ("MSID_HW_HOST");
+    REQUIRE (hwHost.isNotEmpty());
+
+    juce::AudioDeviceManager dm;
+    juce::String err;
+    if (auto type = env ("MSID_HW_AUDIO"); type.isEmpty() || type == "first run")
+    {
+        err = dm.initialise (0, 2, nullptr, true);   // StandalonePluginHolder with no saved state
+        if (type == "first run")   // and then what the app's first run does on Windows
+            std::printf ("first run: %s\n", audioout::pickAsio (dm) ? "switched to ASIO" : "stays");
+    }
+    else
+    {
+        juce::String device = env ("MSID_HW_AUDIO_DEVICE");
+        for (auto* t : dm.getAvailableDeviceTypes())
+            if (t->getTypeName() == type && device.isEmpty())
+            {
+                t->scanForDevices();
+                device = t->getDeviceNames (false)[juce::jmax (0, t->getDefaultDeviceIndex (false))];
+            }
+        juce::XmlElement saved ("DEVICESETUP");   // as the app saves a chosen setup
+        saved.setAttribute ("deviceType", type);
+        saved.setAttribute ("audioOutputDeviceName", device);
+        saved.setAttribute ("audioInputDeviceName", "");
+        saved.setAttribute ("audioDeviceRate", 48000.0);
+        if (auto b = env ("MSID_HW_AUDIO_BUFFER").getIntValue(); b > 0)
+            saved.setAttribute ("audioDeviceBufferSize", b);
+        err = dm.initialise (0, 2, &saved, false);
+    }
+    for (auto* t : dm.getAvailableDeviceTypes())
+        std::printf ("device type available: %s\n", t->getTypeName().toRawUTF8());
+    REQUIRE (err.isEmpty());
+    auto* dev = dm.getCurrentAudioDevice();
+    REQUIRE (dev != nullptr);
+    std::printf ("device: %s / %s, %.0f Hz, %d samples (%.1f ms), reported output latency %d samples (%.1f ms)\n",
+                 dm.getCurrentAudioDeviceType().toRawUTF8(), dev->getName().toRawUTF8(),
+                 dev->getCurrentSampleRate(), dev->getCurrentBufferSizeSamples(),
+                 1000.0 * dev->getCurrentBufferSizeSamples() / dev->getCurrentSampleRate(),
+                 dev->getOutputLatencyInSamples(), 1000.0 * dev->getOutputLatencyInSamples() / dev->getCurrentSampleRate());
+    {
+        juce::String sizes;
+        for (auto b : dev->getAvailableBufferSizes())
+            sizes << b << " ";
+        std::printf ("buffer sizes offered: %s(default %d)\n", sizes.toRawUTF8(), dev->getDefaultBufferSize());
+    }
+
+    SidBridgeProcessor proc;
+    juce::AudioProcessorPlayer player;
+    player.setProcessor (&proc);
+    dm.addAudioCallback (&player);
+    BridgeSettings s;
+    s.host = hwHost;
+    s.hearC64 = true;
+    s.encoderPort = "-";
+    s.notePort = "-";
+    proc.bridge().setSettings (s);
+    REQUIRE (waitFor ([&] { return proc.bridge().status().state == BridgeStatus::State::connected; }, 8000));
+    pump (2500);   // the stream starts and its buffer settles
+
+    const int notes = env ("MSID_HW_NOTES").getIntValue() > 0 ? env ("MSID_HW_NOTES").getIntValue() : 30;
+    for (int i = 0; i < notes; ++i)
+    {
+        int note = 57 + (i * 5) % 17;
+        proc.bridge().pushUiMidi (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100));
+        pump (250);
+        proc.bridge().pushUiMidi (juce::MidiMessage::noteOff (1, note));
+        pump (350);
+    }
+    pump (500);
+    auto st = proc.bridge().audioStream().stats();
+    std::printf ("stream: %llu packets, %llu lost, %llu underruns, buffer %.1f ms, ratio %.5f\n",
+                 (unsigned long long) st.packets, (unsigned long long) st.lost, (unsigned long long) st.underruns,
+                 st.bufferMs, st.ratio);
+    dm.removeAudioCallback (&player);
+    player.setProcessor (nullptr);
+    CHECK (st.packets > 0);
+}
+
+namespace {
+
+/// An audio output that opens (or refuses, like an ASIO driver whose hardware isn't there)
+/// without any hardware: no callbacks run.
+struct FakeOutput final : juce::AudioIODevice
+{
+    FakeOutput (const juce::String& deviceName, const juce::String& type, bool canOpen, std::vector<int>& openedBuffers)
+        : AudioIODevice (deviceName, type), opens (canOpen), buffers (openedBuffers) {}
+    juce::StringArray getOutputChannelNames() override { return { "L", "R" }; }
+    juce::StringArray getInputChannelNames() override { return {}; }
+    juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
+    juce::Array<int> getAvailableBufferSizes() override { return { 128, 256, 480 }; }
+    int getDefaultBufferSize() override { return 480; }
+    juce::String open (const juce::BigInteger&, const juce::BigInteger& outs, double, int buffer) override
+    {
+        if (! opens)
+            return "no hardware";
+        isOpen_ = true;
+        size = buffer > 0 ? buffer : getDefaultBufferSize();
+        buffers.push_back (size);
+        active = outs;
+        return {};
+    }
+    void close() override { isOpen_ = false; }
+    bool isOpen() override { return isOpen_; }
+    void start (juce::AudioIODeviceCallback* cb) override { if (cb != nullptr) cb->audioDeviceAboutToStart (this); playing = true; }
+    void stop() override { playing = false; }
+    bool isPlaying() override { return playing; }
+    juce::String getLastError() override { return {}; }
+    int getCurrentBufferSizeSamples() override { return size; }
+    double getCurrentSampleRate() override { return 48000.0; }
+    int getCurrentBitDepth() override { return 24; }
+    juce::BigInteger getActiveOutputChannels() const override { return active; }
+    juce::BigInteger getActiveInputChannels() const override { return {}; }
+    int getOutputLatencyInSamples() override { return size; }
+    int getInputLatencyInSamples() override { return 0; }
+
+    bool opens, isOpen_ = false, playing = false;
+    int size = 0;
+    juce::BigInteger active;
+    std::vector<int>& buffers;
+};
+
+/// A device type with fixed outputs; `broken` ones fail to open.
+struct FakeType final : juce::AudioIODeviceType
+{
+    FakeType (const juce::String& name, juce::StringArray outs, juce::StringArray failing, std::vector<int>& openedBuffers)
+        : AudioIODeviceType (name), outputs (std::move (outs)), broken (std::move (failing)), buffers (openedBuffers) {}
+    void scanForDevices() override {}
+    juce::StringArray getDeviceNames (bool wantInputs) const override { return wantInputs ? juce::StringArray() : outputs; }
+    int getDefaultDeviceIndex (bool) const override { return 0; }
+    int getIndexOfDevice (juce::AudioIODevice* d, bool asInput) const override { return asInput || d == nullptr ? -1 : outputs.indexOf (d->getName()); }
+    bool hasSeparateInputsAndOutputs() const override { return getTypeName() != "ASIO"; }
+    juce::AudioIODevice* createDevice (const juce::String& out, const juce::String&) override
+    {
+        if (! outputs.contains (out))
+            return nullptr;
+        return new FakeOutput (out, getTypeName(), ! broken.contains (out), buffers);
+    }
+    juce::StringArray outputs, broken;
+    std::vector<int>& buffers;
+};
+
+/// A device manager with the test PC's outputs, as fakes: Windows Audio and its ASIO drivers.
+struct FakeWindowsAudio
+{
+    std::vector<int> buffers;   // each open's buffer size
+    juce::AudioDeviceManager dm;
+    explicit FakeWindowsAudio (juce::StringArray windowsAudio = { "Speakers (2- Focusrite USB Audio)",
+                                                                  "LG ULTRAFINE (NVIDIA High Definition Audio)" })
+    {
+        dm.addAudioDeviceType (std::make_unique<FakeType> ("Windows Audio", windowsAudio, juce::StringArray(), buffers));
+        dm.addAudioDeviceType (std::make_unique<FakeType> (
+            "ASIO", juce::StringArray { "Ableton Move", "Focusrite Thunderbolt ASIO", "Focusrite USB ASIO", "Realtek ASIO" },
+            juce::StringArray { "Ableton Move", "Focusrite Thunderbolt ASIO" }, buffers));   // no such hardware here
+        REQUIRE (dm.initialise (0, 2, nullptr, true).isEmpty());   // JUCE's default, as on a first run
+    }
+    juce::String type() { return dm.getCurrentAudioDeviceType(); }
+    juce::String output() { return dm.getAudioDeviceSetup().outputDeviceName; }
+};
+
+/// The menu as it reads: section headings in brackets, the ticked item starred.
+juce::StringArray menuLines (juce::ComboBox& box)
+{
+    juce::StringArray lines;
+    for (juce::PopupMenu::MenuItemIterator it (*box.getRootMenu()); it.next();)
+    {
+        auto& item = it.getItem();
+        lines.add (item.isSectionHeader ? "[" + item.text + "]"
+                                        : item.text + (item.itemID == box.getSelectedId() ? " *" : ""));
+    }
+    return lines;
+}
+
+struct StandaloneDeviceManager
+{
+    explicit StandaloneDeviceManager (juce::AudioDeviceManager& dm) { standalone::deviceManager() = &dm; }
+    ~StandaloneDeviceManager() { standalone::deviceManager() = nullptr; }
+};
+
+} // namespace
+
+TEST_CASE ("audio output: the first run on Windows picks the default output's own ASIO driver", "[plugin]")
+{
+    using audioout::asioDriversFor;
+    const juce::StringArray drivers { "Ableton Move", "Ableton Push", "Focusrite Thunderbolt ASIO", "Focusrite USB ASIO",
+                                      "Realtek ASIO", "Valeton USB Audio Device", "ASIO4ALL v2" };
+    CHECK (asioDriversFor ("Speakers (2- Focusrite USB Audio)", drivers)
+           == juce::StringArray { "Focusrite USB ASIO", "Focusrite Thunderbolt ASIO" });
+    CHECK (asioDriversFor ("Speakers (Valeton USB Audio Device)", drivers) == juce::StringArray { "Valeton USB Audio Device" });
+    CHECK (asioDriversFor ("Realtek Digital Output (Realtek(R) Audio)", drivers).isEmpty());   // never Realtek's driver
+    CHECK (asioDriversFor ("LG ULTRAFINE (NVIDIA High Definition Audio)", drivers).isEmpty());  // a monitor: no driver of its own
+    CHECK (asioDriversFor ("Speakers (USB Audio Device)", drivers).isEmpty());                 // only generic words in common
+
+    SECTION ("the Focusrite: its USB driver opens at 128 samples, after the Thunderbolt one fails")
+    {
+        FakeWindowsAudio w;
+        CHECK (w.type() == "Windows Audio");
+        CHECK (audioout::pickAsio (w.dm));
+        CHECK (w.type() == "ASIO");
+        CHECK (w.output() == "Focusrite USB ASIO");
+        REQUIRE (w.dm.getCurrentAudioDevice() != nullptr);
+        CHECK (w.dm.getCurrentAudioDevice()->getCurrentBufferSizeSamples() == 128);
+        CHECK_FALSE (audioout::pickAsio (w.dm));   // already on ASIO: nothing to do
+    }
+    SECTION ("a default output with no ASIO driver of its own stays on Windows Audio")
+    {
+        FakeWindowsAudio w ({ "LG ULTRAFINE (NVIDIA High Definition Audio)", "Speakers (2- Focusrite USB Audio)" });
+        CHECK_FALSE (audioout::pickAsio (w.dm));
+        CHECK (w.type() == "Windows Audio");
+        CHECK (w.output() == "LG ULTRAFINE (NVIDIA High Definition Audio)");
+    }
+}
+
+TEST_CASE ("audio output: Setup lists Windows Audio and ASIO outputs and switches between them", "[plugin]")
+{
+    FakeWindowsAudio w;
+    StandaloneDeviceManager hook (w.dm);
+    Rig r;
+    std::unique_ptr<juce::AudioProcessorEditor> ed (r.proc.createEditor());
+    auto* box = dynamic_cast<juce::ComboBox*> (findById (*ed, "audioOutput"));
+    REQUIRE (box != nullptr);
+    CHECK (box->isVisible());
+    CHECK (menuLines (*box) == juce::StringArray { "[Windows Audio]", "Speakers (2- Focusrite USB Audio) *",
+                                                   "LG ULTRAFINE (NVIDIA High Definition Audio)", "[ASIO]", "Ableton Move",
+                                                   "Focusrite Thunderbolt ASIO", "Focusrite USB ASIO", "Realtek ASIO" });
+    auto choose = [&] (const juce::String& device) {
+        for (int i = 0; i < box->getNumItems(); ++i)
+            if (box->getItemText (i) == device)
+                box->setSelectedId (box->getItemId (i), juce::sendNotificationSync);
+    };
+    auto* label = dynamic_cast<juce::Label*> (findById (*ed, "audioOutputLabel"));
+    REQUIRE (label != nullptr);
+    auto labelText = [&] { return label->getText(); };
+
+    choose ("Focusrite USB ASIO");
+    CHECK (w.type() == "ASIO");
+    CHECK (w.output() == "Focusrite USB ASIO");
+    CHECK (w.buffers.back() == 128);
+    CHECK (box->getText() == "Focusrite USB ASIO");
+
+    choose ("Focusrite Thunderbolt ASIO");   // no such hardware: the Focusrite USB stays, and Setup says why
+    CHECK (w.output() == "Focusrite USB ASIO");
+    CHECK (box->getText() == "Focusrite USB ASIO");
+    CHECK (labelText() == "Focusrite Thunderbolt ASIO didn't open: no hardware");
+
+    choose ("LG ULTRAFINE (NVIDIA High Definition Audio)");   // back to Windows Audio, at its own buffer
+    CHECK (w.type() == "Windows Audio");
+    CHECK (w.output() == "LG ULTRAFINE (NVIDIA High Definition Audio)");
+    CHECK (w.buffers.back() == 480);
+    CHECK (labelText() == "Audio output (for Stream C64U audio)");
+}
+
+TEST_CASE ("audio output: with only the system's own outputs the menu has no headings", "[plugin]")
+{
+    std::vector<int> buffers;
+    juce::AudioDeviceManager dm;
+    dm.addAudioDeviceType (std::make_unique<FakeType> ("CoreAudio", juce::StringArray { "MacBook Pro Speakers", "Scarlett 2i2 4th Gen" },
+                                                       juce::StringArray(), buffers));
+    REQUIRE (dm.initialise (0, 2, nullptr, true).isEmpty());
+    StandaloneDeviceManager hook (dm);
+    Rig r;
+    std::unique_ptr<juce::AudioProcessorEditor> ed (r.proc.createEditor());
+    auto* box = dynamic_cast<juce::ComboBox*> (findById (*ed, "audioOutput"));
+    REQUIRE (box != nullptr);
+    CHECK (menuLines (*box) == juce::StringArray { "MacBook Pro Speakers *", "Scarlett 2i2 4th Gen" });
+    CHECK (audioout::choices ({ { "CoreAudio", { "A" } } }, "CoreAudio") == std::vector<audioout::Choice> { { "CoreAudio", "A" } });
+    CHECK_FALSE (audioout::pickAsio (dm));
+}
+
 TEST_CASE ("keyboard: clicked notes play the SIDs and it shows what every input holds", "[plugin]")
 {
     Rig r;

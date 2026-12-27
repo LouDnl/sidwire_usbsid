@@ -2,6 +2,7 @@
 // 3 how you play. A "Ready to play" bar with "Start playing" once connected.
 #pragma once
 
+#include "AudioOutputs.h"
 #include "PluginProcessor.h"
 #include "StandaloneHooks.h"
 #include "Ui.h"
@@ -66,8 +67,9 @@ private:
     void showSidCount (int sids);
     juce::TextButton loadPresets { "Load file..." }, builtinPresets { "Built-in" };
     // standalone app only: where the streamed C64U audio plays
-    juce::Label audioOutLabel { {}, "Audio output (for Stream C64U audio)" };
+    juce::Label audioOutLabel { {}, "Audio output (for Stream C64U audio)" };   // or why an output didn't open
     juce::ComboBox audioOut;
+    std::vector<audioout::Choice> audioChoices;   // the menu's items, by item ID - 1
     void fillAudioOutputs();
     juce::String notesNoneLabel() const;
 

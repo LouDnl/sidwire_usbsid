@@ -2,10 +2,12 @@
 // for standalone plugins (StandalonePluginHolder), in a plain window without JUCE's generic
 // "Options" bar. Setup chooses everything instead: the audio output (StandaloneHooks) and the
 // MIDI ports, which SIDwire opens itself. The holder's own MIDI inputs stay off, so nothing
-// can arrive twice (e.g. the Oxygen's Mackie port as keys).
+// can arrive twice (e.g. the Oxygen's Mackie port as keys). On Windows, the first run plays
+// through the default output's own ASIO driver when it has one (AudioOutputs.h).
 //
 // Settings live where JUCE's default app kept them (~/Library/Application Support/
 // SIDwire.settings; copied from SID Bridge.settings on the first run after the rename).
+#include "AudioOutputs.h"
 #include "PluginEditor.h"      // ours first: the plugin-client headers below change the namespace context
 #include "Migration.h"
 #include "StandaloneHooks.h"
@@ -96,7 +98,17 @@ public:
 
     void initialise (const juce::String&) override
     {
+       #if JUCE_WINDOWS
+        const bool firstRun = ! properties.getUserSettings()->containsKey ("audioSetup");
+       #endif
         holder = std::make_unique<juce::StandalonePluginHolder> (properties.getUserSettings(), false);
+       #if JUCE_WINDOWS
+        if (firstRun && audioout::pickAsio (holder->deviceManager))   // Windows Audio delays Stream C64U audio
+        {
+            holder->saveAudioDeviceState();   // now, so a crash or a kill doesn't bring back the slow default
+            properties.saveIfNeeded();
+        }
+       #endif
         for (auto& d : juce::MidiInput::getAvailableDevices())   // SIDwire opens its own ports
             holder->deviceManager.setMidiInputDeviceEnabled (d.identifier, false);
         standalone::deviceManager() = &holder->deviceManager;

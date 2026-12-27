@@ -25,6 +25,8 @@ juce_add_binary_data(SidBridgeData
             ${CMAKE_SOURCE_DIR}/../profiles/oxygen-49-mkv.toml)
 
 target_sources(SidBridge PRIVATE
+    Source/AudioOutputs.cpp
+    Source/AudioOutputs.h
     Source/AudioStreamReceiver.cpp
     Source/AudioStreamReceiver.h
     Source/BridgeController.cpp
@@ -77,11 +79,17 @@ target_link_libraries(SidBridge
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
+if(MSID_ASIO)   # Windows: see the top-level CMakeLists.txt
+    target_compile_definitions(SidBridge PUBLIC JUCE_ASIO=1)
+    target_include_directories(SidBridge PRIVATE ${asiosdk_SOURCE_DIR}/common)
+endif()
+
 # Headless integration tests: the real processor against a fake C64U on localhost.
 if(MSID_BUILD_TESTS)
     juce_add_console_app(sidbridge-tests PRODUCT_NAME "sidbridge-tests")
     target_sources(sidbridge-tests PRIVATE
         tests/PluginTests.cpp
+        Source/AudioOutputs.cpp
         Source/AudioStreamReceiver.cpp
         Source/BridgeController.cpp
         Source/InstanceLock.cpp
@@ -113,5 +121,9 @@ if(MSID_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
+    if(MSID_ASIO)
+        target_compile_definitions(sidbridge-tests PRIVATE JUCE_ASIO=1)
+        target_include_directories(sidbridge-tests PRIVATE ${asiosdk_SOURCE_DIR}/common)
+    endif()
     catch_discover_tests(sidbridge-tests)
 endif()

@@ -795,3 +795,40 @@ The player was uninstalled from the C64 (IRQ vector back at $EA31).
     released longest ago, so it mostly gets a rested one. Rotating mono/arp notes onto rested
     voices would fix it, at the cost of overlapping release tails in mono (not done).
 
+## Windows: Stream C64U audio's delay, and ASIO — 2026-12-26
+- With no saved setup, JUCE opens Windows Audio (shared mode) on the default output. Notes
+  don't wait on the audio device (device MIDI goes to `drainEvents()`), but Stream C64U audio
+  plays through it.
+- Measured on the Windows test PC with a Scarlett 2i2. The C64U's analog out is on input 2, and
+  the interface's loopback (inputs 3-4) carries what SIDwire plays. Both are recorded in one
+  stream through the Focusrite ASIO driver (python sounddevice with `SD_ENABLE_ASIO=1`). Delay =
+  analog-out onset → loopback onset, 30 notes, median; envelope cross-correlation agrees within
+  2 ms. Hidden test: `hardware: Stream C64U audio's delay on a real audio device`
+  (`MSID_HW_AUDIO`, `MSID_HW_AUDIO_DEVICE`, `MSID_HW_AUDIO_BUFFER`).
+
+  | Output | Delay |
+  |---|---|
+  | Windows Audio, shared, 480 samples (JUCE's default) | **168 ms** (196–199 ms when the driver runs at 1024) |
+  | Windows Audio (Low Latency Mode) | 168 ms: the Focusrite driver offers only 480 samples |
+  | Windows Audio (Exclusive Mode), 480 / 144 samples | 140 ms / unstable |
+  | ASIO, Focusrite USB ASIO, 256 samples | 38.7 ms |
+  | **ASIO, Focusrite USB ASIO, 128 samples** | **28.6–29.6 ms** |
+
+  About 18–20 ms of the ASIO figure is SIDwire's own stream buffer (`targetMs` 15 plus a block).
+- Measuring pitfalls: Windows Audio, MME and WDM-KS don't give the loopback inputs; only ASIO
+  does. The Focusrite ASIO driver takes several clients at once, but the first one fixes the
+  buffer size: the recorder must ask for 128 samples (latency too), or it holds the driver at
+  1024, and Windows Audio through the same driver slows down as well.
+- The change (user's choice: first run plus the menu; saved setups stay as they are):
+  - Windows builds use ASIO. Configuring downloads ASIO SDK 2.3.5 from download.steinberg.net,
+    checks its SHA-256, and adds only its `common/` headers. It is used under the SDK's GPLv3
+    option and never kept in the repo (`MSID_ASIO`, on by default on Windows).
+  - First run (no `audioSetup` saved): `audioout::pickAsio` tries the ASIO drivers that share a
+    distinctive word with the default output's name, at 128 samples, and saves at once. A
+    driver with no hardware fails to open, and the next is tried. Realtek's and ASIO4ALL are
+    skipped. An output with no driver of its own (a monitor, the motherboard) stays on Windows
+    Audio, so the sound never moves to another device. On the test PC it picked Focusrite USB
+    ASIO over Focusrite Thunderbolt ASIO, and the delay was 28.7 ms.
+  - Setup's Audio output menu lists the system's outputs, then ASIO drivers, under headings
+    when there are both. An output that doesn't open leaves the previous one playing and says
+    why in the menu's label.

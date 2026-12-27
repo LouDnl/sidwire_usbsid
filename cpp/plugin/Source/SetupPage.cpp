@@ -9,6 +9,7 @@ using namespace ui::colours;
 
 namespace {
 constexpr auto kInUse = " (in use by another app)";
+constexpr auto kAudioOutLabel = "Audio output (for Stream C64U audio)";
 const juce::String kArrow (juce::CharPointer_UTF8 (" \xe2\x86\x92 "));
 const juce::String kDot (juce::CharPointer_UTF8 (" \xc2\xb7 "));
 } // namespace
@@ -145,14 +146,18 @@ SetupPage::SetupPage (SidBridgeProcessor& p) : proc (p)
     addAndMakeVisible (themeBox);
 
     audioOut.setComponentID ("audioOutput");
+    audioOutLabel.setComponentID ("audioOutputLabel");
     audioOut.setTooltip ("Your audio interface: where Stream C64U audio plays. SIDwire makes no other sound: the C64U does.");
     audioOut.onChange = [this] {
-        if (auto* dm = standalone::deviceManager(); dm != nullptr && audioOut.getSelectedId() > 0)
-        {
-            auto setup = dm->getAudioDeviceSetup();
-            setup.outputDeviceName = audioOut.getText();
-            dm->setAudioDeviceSetup (setup, true);
-        }
+        auto* dm = standalone::deviceManager();
+        auto i = audioOut.getSelectedId() - 1;
+        if (dm == nullptr || i < 0 || i >= (int) audioChoices.size())
+            return;
+        auto choice = audioChoices[(size_t) i];
+        auto error = audioout::open (*dm, choice);
+        fillAudioOutputs();   // shows what is open now: the previous output, if this one failed
+        audioOutLabel.setText (error.isEmpty() ? kAudioOutLabel : choice.device + " didn't open: " + error,
+                               juce::dontSendNotification);
     };
     audioOutLabel.setFont (ui::font (ui::type::small));
     audioOutLabel.setColour (juce::Label::textColourId, dim);
@@ -227,15 +232,23 @@ void SetupPage::fillAudioOutputs()
     auto* dm = standalone::deviceManager();
     if (dm == nullptr || audioOut.isPopupActive())
         return;
-    juce::StringArray names;
-    if (auto* type = dm->getCurrentDeviceTypeObject())
-        names = type->getDeviceNames (false);
-    auto current = dm->getAudioDeviceSetup().outputDeviceName;
+    audioChoices = audioout::choices (*dm);
+    const audioout::Choice current { dm->getCurrentAudioDeviceType(), dm->getAudioDeviceSetup().outputDeviceName };
+    bool severalTypes = false;
+    for (auto& c : audioChoices)
+        severalTypes |= c.type != audioChoices.front().type;
     audioOut.clear (juce::dontSendNotification);
-    for (int i = 0; i < names.size(); ++i)
-        audioOut.addItem (names[i], i + 1);
-    audioOut.setSelectedId (names.indexOf (current) + 1, juce::dontSendNotification);
-    audioOut.setTextWhenNothingSelected (names.isEmpty() ? "No audio outputs" : "Choose an output");
+    int selected = 0;
+    for (size_t i = 0; i < audioChoices.size(); ++i)
+    {
+        if (severalTypes && (i == 0 || audioChoices[i].type != audioChoices[i - 1].type))
+            audioOut.addSectionHeading (audioChoices[i].type);   // Windows: "Windows Audio", "ASIO"
+        audioOut.addItem (audioChoices[i].device, (int) i + 1);
+        if (audioChoices[i] == current)
+            selected = (int) i + 1;
+    }
+    audioOut.setSelectedId (selected, juce::dontSendNotification);
+    audioOut.setTextWhenNothingSelected (audioChoices.empty() ? "No audio outputs" : "Choose an output");
 }
 
 juce::String SetupPage::notesNoneLabel() const

@@ -28,6 +28,13 @@ app", close it in the other program (or quit it). In a DAW, the
 simplest is to leave the keyboard to the DAW and choose "From the host / app" as
 SIDwire's notes port: the DAW passes its MIDI on to the plug-in.
 
+Audio output
+------------
+"Stream C64U audio" plays through Setup > Audio output. ASIO is much quicker than
+Windows Audio (on a Scarlett 2i2: 29 ms behind the C64U's own output, against 168 ms),
+so on its first run SIDwire picks your default output's own ASIO driver at 128 samples,
+if it has one. You can choose any Windows Audio output or ASIO driver there.
+
 Windows SmartScreen
 -------------------
 This version isn't signed yet, so Windows may say it "protected your PC" the first
@@ -36,4 +43,5 @@ time. Click "More info", then "Run anyway".
 More: https://github.com/dantaipan/sidwire
 
 SIDwire is free software under the GNU AGPL 3.0 or later. It is built with JUCE
-(https://juce.com), used under the AGPLv3.
+(https://juce.com), used under the AGPLv3, and Steinberg's ASIO SDK, used under its
+GPLv3 option. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
