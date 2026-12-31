@@ -535,6 +535,7 @@ bool BridgeController::connect()
     int clock = s.video.equalsIgnoreCase ("NTSC") ? kNtscClock : kPalClock;
     via = {};
     http = nullptr;
+    bool dma = false;
     if (usb)
     {
         std::vector<std::string> serials;
@@ -569,7 +570,7 @@ bool BridgeController::connect()
 
         for (auto base : sidBases (s, hostOnly, o.port))
             states.emplace_back (base, clock);
-        bool dma = s.transport == "dma";
+        dma = s.transport == "dma";
         if (dma)
         {
             int dmaPort = s.host.trim().containsChar (':') ? o.port : 64;
